@@ -1,0 +1,67 @@
+diff --git a/drivers/wifi-cyw43455/inf/cyw43455.inf b/drivers/wifi-cyw43455/inf/cyw43455.inf
+index 058b9b8..b7cd85d 100644
+--- a/drivers/wifi-cyw43455/inf/cyw43455.inf
++++ b/drivers/wifi-cyw43455/inf/cyw43455.inf
+@@ -15,7 +15,7 @@ Signature   = "$WINDOWS NT$"
+ Class       = Net
+ ClassGUID   = {4d36e972-e325-11ce-bfc1-08002be10318}
+ Provider    = %ProviderName%
+-DriverVer   = 11/30/2026,1.0.3.8
++DriverVer   = 12/25/2026,1.0.3.9
+ CatalogFile = cyw43455.cat
+ PnpLockdown = 1
+ 
+diff --git a/drivers/wifi-cyw43455/inf/cyw43455null.inf b/drivers/wifi-cyw43455/inf/cyw43455null.inf
+index 21ec638..bf94f76 100644
+--- a/drivers/wifi-cyw43455/inf/cyw43455null.inf
++++ b/drivers/wifi-cyw43455/inf/cyw43455null.inf
+@@ -13,7 +13,7 @@ Signature   = "$WINDOWS NT$"
+ Class       = System
+ ClassGUID   = {4d36e97d-e325-11ce-bfc1-08002be10318}
+ Provider    = %ProviderName%
+-DriverVer   = 11/30/2026,1.0.3.8
++DriverVer   = 12/25/2026,1.0.3.9
+ CatalogFile = cyw43455null.cat
+ PnpLockdown = 1
+ 
+diff --git a/drivers/wifi-cyw43455/src/fwil.c b/drivers/wifi-cyw43455/src/fwil.c
+index 170ebfb..145984f 100644
+--- a/drivers/wifi-cyw43455/src/fwil.c
++++ b/drivers/wifi-cyw43455/src/fwil.c
+@@ -1615,6 +1615,17 @@ CywProcessEvent(
+         Remaining = DataLen;
+     }
+ 
++    if (EventType == BRCMF_E_DEAUTH || EventType == BRCMF_E_DEAUTH_IND ||
++        EventType == BRCMF_E_DISASSOC || EventType == BRCMF_E_DISASSOC_IND ||
++        (EventType == BRCMF_E_LINK &&
++         !(RtlUshortByteSwap(Msg->Flags) & BRCMF_EVENT_MSG_LINK)))
++    {
++        /* event type, status and 802.11 reason of the last link loss */
++        CywDiagValue(L"DiagLinkLost", (EventType << 24) |
++                     ((EventStatus & 0xFF) << 16) |
++                     (RtlUlongByteSwap(Msg->Reason) & 0xFFFF));
++    }
++
+     if (EventType == BRCMF_E_ESCAN_RESULT)
+     {
+         if (EventStatus == BRCMF_E_STATUS_PARTIAL)
+diff --git a/drivers/wifi-cyw43455/src/oid.c b/drivers/wifi-cyw43455/src/oid.c
+index 47f426d..f7fe64e 100644
+--- a/drivers/wifi-cyw43455/src/oid.c
++++ b/drivers/wifi-cyw43455/src/oid.c
+@@ -236,6 +236,14 @@ CywBuildBssList(
+     Now = (ULONG64)NowTime.QuadPart;
+     for (i = 0; i < Count; i++)
+     {
++        /* The access point in use is always listed as current: while connected
++         * Windows may not scan for longer than CYW_BSS_MAX_AGE. */
++        if (Adapter->Associated &&
++            RtlEqualMemory(Adapter->Bss[i].Bssid, Adapter->ConnectedBssid,
++                           CYW_ADDRESS_LENGTH))
++        {
++            Adapter->Bss[i].HostTimestamp = Now;
++        }
+         /* Entries not heard for CYW_BSS_MAX_AGE are left out (the cache is
+          * kept across OID_DOT11_FLUSH_BSS_LIST, see there). */
+         if (Adapter->Bss[i].HostTimestamp + CYW_BSS_MAX_AGE < Now)
