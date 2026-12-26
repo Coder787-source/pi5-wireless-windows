@@ -1,0 +1,278 @@
+// SPDX-License-Identifier: MIT
+// Disk lower filter for the Pi 5's NVMe SSD. Makes sector 0 (the protective
+// MBR the Pi's boot loader needs) read-only: a one-sector write to it is
+// completed without reaching the drive, and who tried is recorded under
+// Services\pi5mbr. Every other request, and every other disk, passes through.
+#include <ntddk.h>
+#include <srb.h>
+#include <scsi.h>
+#include <srbhelper.h>
+#include <aux_klib.h>
+#include <ntstrsafe.h>
+
+#define TAG 'rbmP'
+#define FRAMES 20
+#define SLOTS 8
+
+NTKERNELAPI PCHAR PsGetProcessImageFileName(PEPROCESS Process);
+
+typedef struct {
+    PDEVICE_OBJECT Lower;
+    IO_REMOVE_LOCK Lock;
+    BOOLEAN Guard;
+} EXT, *PEXT;
+
+typedef struct {
+    WORK_QUEUE_ITEM Work;
+    LARGE_INTEGER Time;
+    ULONG Op, Blocks, Length, NonZero, Blocked, Frames;
+    UCHAR Head[16];
+    CHAR Process[16];
+    PVOID Stack[FRAMES];
+} EVENT_REC, *PEVENT_REC;
+
+static WCHAR gKey[260];
+static volatile LONG gCount;
+
+static WORKER_THREAD_ROUTINE Record;
+_Use_decl_annotations_
+static VOID Record(PVOID Context)
+{
+    PEVENT_REC e = Context;
+    PAUX_MODULE_EXTENDED_INFO m = NULL;
+    ULONG size = 0, n = 0, i, j;
+    PWCHAR text = ExAllocatePool2(POOL_FLAG_PAGED, 4096, TAG);
+    WCHAR name[16];
+    LONG slot = InterlockedIncrement(&gCount);
+    ULONG total = (ULONG)slot;
+
+    if (NT_SUCCESS(AuxKlibInitialize()) &&
+        NT_SUCCESS(AuxKlibQueryModuleInformation(&size, sizeof(*m), NULL)) && size) {
+        m = ExAllocatePool2(POOL_FLAG_PAGED, size, TAG);
+        if (m && NT_SUCCESS(AuxKlibQueryModuleInformation(&size, sizeof(*m), m))) n = size / sizeof(*m);
+    }
+    if (text) {
+        size_t left = 4096;
+        PWCHAR p = text;
+        LARGE_INTEGER t;
+        TIME_FIELDS f;
+
+        ExSystemTimeToLocalTime(&e->Time, &t);
+        RtlTimeToTimeFields(&t, &f);
+        RtlStringCbPrintfExW(p, left, &p, &left, 0,
+            L"%02d:%02d:%02d op=%02x blocks=%u len=%u nonzero=%u blocked=%u proc=%S head=",
+            f.Hour, f.Minute, f.Second, e->Op, e->Blocks, e->Length, e->NonZero, e->Blocked, e->Process);
+        for (i = 0; i < sizeof(e->Head); i++) RtlStringCbPrintfExW(p, left, &p, &left, 0, L"%02x", e->Head[i]);
+        for (i = 0; i < e->Frames; i++) {
+            PUCHAR a = e->Stack[i];
+            for (j = 0; j < n; j++) {
+                PUCHAR b = m[j].BasicInfo.ImageBase;
+                if (a >= b && a < b + m[j].ImageSize) break;
+            }
+            if (j < n)
+                RtlStringCbPrintfExW(p, left, &p, &left, 0, L" %S+%x",
+                    (PCHAR)m[j].FullPathName + m[j].FileNameOffset, (ULONG)(a - (PUCHAR)m[j].BasicInfo.ImageBase));
+            else
+                RtlStringCbPrintfExW(p, left, &p, &left, 0, L" %p", a);
+        }
+        RtlStringCbPrintfW(name, sizeof(name), L"Event%u", (total - 1) % SLOTS);
+        RtlWriteRegistryValue(RTL_REGISTRY_ABSOLUTE, gKey, name, REG_SZ, text,
+                              (ULONG)((p - text + 1) * sizeof(WCHAR)));
+        ExFreePoolWithTag(text, TAG);
+    }
+    RtlWriteRegistryValue(RTL_REGISTRY_ABSOLUTE, gKey, L"EventCount", REG_DWORD, &total, sizeof(total));
+    if (m) ExFreePoolWithTag(m, TAG);
+    ExFreePoolWithTag(e, TAG);
+}
+
+// TRUE when the request was a write of exactly sector 0 and must not go down.
+static BOOLEAN Inspect(PIRP Irp, PIO_STACK_LOCATION s)
+{
+    PSTORAGE_REQUEST_BLOCK_HEADER srb = (PSTORAGE_REQUEST_BLOCK_HEADER)s->Parameters.Scsi.Srb;
+    PCDB cdb;
+    ULONGLONG lba = 1;
+    ULONG blocks = 0, len, i, nz = 0;
+    UCHAR op;
+    PUCHAR data = NULL;
+    BOOLEAN block;
+    PEVENT_REC e;
+
+    // Internal device controls share this major code; theirs is not a pointer.
+    if ((PVOID)srb < MmSystemRangeStart || SrbGetSrbFunction(srb) != SRB_FUNCTION_EXECUTE_SCSI) return FALSE;
+    cdb = SrbGetCdb(srb);
+    if (cdb == NULL) return FALSE;
+    op = cdb->CDB6GENERIC.OperationCode;
+    if (op == SCSIOP_WRITE || op == SCSIOP_WRITE_VERIFY) {
+        lba = ((ULONG)cdb->CDB10.LogicalBlockByte0 << 24) | ((ULONG)cdb->CDB10.LogicalBlockByte1 << 16) |
+              ((ULONG)cdb->CDB10.LogicalBlockByte2 << 8) | cdb->CDB10.LogicalBlockByte3;
+        blocks = ((ULONG)cdb->CDB10.TransferBlocksMsb << 8) | cdb->CDB10.TransferBlocksLsb;
+    } else if (op == SCSIOP_WRITE16) {
+        REVERSE_BYTES_QUAD(&lba, cdb->CDB16.LogicalBlock);
+        REVERSE_BYTES(&blocks, cdb->CDB16.TransferLength);
+    }
+    if (lba != 0 || blocks == 0) return FALSE;
+
+    len = SrbGetDataTransferLength(srb);
+    // The data is only looked at when it is already mapped or comes with an MDL.
+    if (Irp->MdlAddress != NULL)
+        data = MmGetSystemAddressForMdlSafe(Irp->MdlAddress, NormalPagePriority | MdlMappingNoExecute);
+    block = (blocks == 1);
+
+    e = ExAllocatePool2(POOL_FLAG_NON_PAGED, sizeof(*e), TAG);
+    if (e != NULL) {
+        KeQuerySystemTimePrecise(&e->Time);
+        if (data != NULL && len >= 512) {
+            for (i = 0; i < 512; i++) if (data[i]) nz++;
+            RtlCopyMemory(e->Head, data + 0x1BE, sizeof(e->Head));
+        } else nz = MAXULONG;
+        e->Op = op; e->Blocks = blocks; e->Length = len; e->NonZero = nz; e->Blocked = block;
+        RtlStringCbCopyA(e->Process, sizeof(e->Process), PsGetProcessImageFileName(PsGetCurrentProcess()));
+        e->Frames = RtlCaptureStackBackTrace(0, FRAMES, e->Stack, NULL);
+#pragma warning(suppress: 4996)
+        ExInitializeWorkItem(&e->Work, Record, e);
+#pragma warning(suppress: 4996)
+        ExQueueWorkItem(&e->Work, DelayedWorkQueue);
+    }
+    if (block) {
+        SrbSetSrbStatus(srb, SRB_STATUS_SUCCESS);
+        SrbSetScsiStatus(srb, SCSISTAT_GOOD);
+        Irp->IoStatus.Information = len;
+    }
+    return block;
+}
+
+static DRIVER_DISPATCH Pass;
+_Use_decl_annotations_
+static NTSTATUS Pass(PDEVICE_OBJECT Dev, PIRP Irp)
+{
+    PEXT x = Dev->DeviceExtension;
+    NTSTATUS st = IoAcquireRemoveLock(&x->Lock, Irp);
+
+    if (!NT_SUCCESS(st)) {
+        Irp->IoStatus.Status = st;
+        Irp->IoStatus.Information = 0;
+        IoCompleteRequest(Irp, IO_NO_INCREMENT);
+        return st;
+    }
+    IoSkipCurrentIrpStackLocation(Irp);
+    st = IoCallDriver(x->Lower, Irp);
+    IoReleaseRemoveLock(&x->Lock, Irp);
+    return st;
+}
+
+static DRIVER_DISPATCH Scsi;
+_Use_decl_annotations_
+static NTSTATUS Scsi(PDEVICE_OBJECT Dev, PIRP Irp)
+{
+    PEXT x = Dev->DeviceExtension;
+
+    if (x->Guard && Inspect(Irp, IoGetCurrentIrpStackLocation(Irp))) {
+        Irp->IoStatus.Status = STATUS_SUCCESS;
+        IoCompleteRequest(Irp, IO_DISK_INCREMENT);
+        return STATUS_SUCCESS;
+    }
+    return Pass(Dev, Irp);
+}
+
+static IO_COMPLETION_ROUTINE Started;
+_Use_decl_annotations_
+static NTSTATUS Started(PDEVICE_OBJECT Dev, PIRP Irp, PVOID Context)
+{
+    UNREFERENCED_PARAMETER(Dev);
+    if (Irp->PendingReturned) KeSetEvent(Context, IO_NO_INCREMENT, FALSE);
+    return STATUS_MORE_PROCESSING_REQUIRED;
+}
+
+static DRIVER_DISPATCH Pnp;
+_Use_decl_annotations_
+static NTSTATUS Pnp(PDEVICE_OBJECT Dev, PIRP Irp)
+{
+    PEXT x = Dev->DeviceExtension;
+    UCHAR minor = IoGetCurrentIrpStackLocation(Irp)->MinorFunction;
+    NTSTATUS st;
+    KEVENT ev;
+
+    if (minor != IRP_MN_START_DEVICE && minor != IRP_MN_REMOVE_DEVICE &&
+        minor != IRP_MN_DEVICE_USAGE_NOTIFICATION) return Pass(Dev, Irp);
+
+    st = IoAcquireRemoveLock(&x->Lock, Irp);
+    if (!NT_SUCCESS(st)) {
+        Irp->IoStatus.Status = st;
+        IoCompleteRequest(Irp, IO_NO_INCREMENT);
+        return st;
+    }
+    if (minor == IRP_MN_REMOVE_DEVICE) {
+        IoReleaseRemoveLockAndWait(&x->Lock, Irp);
+        IoSkipCurrentIrpStackLocation(Irp);
+        st = IoCallDriver(x->Lower, Irp);
+        IoDetachDevice(x->Lower);
+        IoDeleteDevice(Dev);
+        return st;
+    }
+    // Start and paging-path changes: take over the lower device's flags after it.
+    if (minor == IRP_MN_DEVICE_USAGE_NOTIFICATION &&
+        (Dev->AttachedDevice == NULL || !(Dev->AttachedDevice->Flags & DO_POWER_PAGABLE)))
+        Dev->Flags &= ~DO_POWER_PAGABLE;
+    KeInitializeEvent(&ev, NotificationEvent, FALSE);
+    IoCopyCurrentIrpStackLocationToNext(Irp);
+    IoSetCompletionRoutine(Irp, Started, &ev, TRUE, TRUE, TRUE);
+    st = IoCallDriver(x->Lower, Irp);
+    if (st == STATUS_PENDING) {
+        KeWaitForSingleObject(&ev, Executive, KernelMode, FALSE, NULL);
+        st = Irp->IoStatus.Status;
+    }
+    if (minor == IRP_MN_START_DEVICE && NT_SUCCESS(st) &&
+        (x->Lower->Characteristics & FILE_REMOVABLE_MEDIA))
+        Dev->Characteristics |= FILE_REMOVABLE_MEDIA;
+    if (minor == IRP_MN_DEVICE_USAGE_NOTIFICATION && !(x->Lower->Flags & DO_POWER_PAGABLE))
+        Dev->Flags &= ~DO_POWER_PAGABLE;
+    IoReleaseRemoveLock(&x->Lock, Irp);
+    IoCompleteRequest(Irp, IO_NO_INCREMENT);
+    return st;
+}
+
+static DRIVER_ADD_DEVICE Add;
+_Use_decl_annotations_
+static NTSTATUS Add(PDRIVER_OBJECT Drv, PDEVICE_OBJECT Pdo)
+{
+    PDEVICE_OBJECT d;
+    PEXT x;
+    WCHAR id[200] = { 0 };
+    UNICODE_STRING have, want = RTL_CONSTANT_STRING(L"SCSI\\DISKNVME");
+    ULONG got = 0;
+    NTSTATUS st = IoCreateDevice(Drv, sizeof(EXT), NULL, FILE_DEVICE_DISK, FILE_DEVICE_SECURE_OPEN, FALSE, &d);
+
+    // Never stand in the way of the disk: on any failure just stay out.
+    if (!NT_SUCCESS(st)) return STATUS_SUCCESS;
+    x = d->DeviceExtension;
+    RtlZeroMemory(x, sizeof(*x));
+    IoInitializeRemoveLock(&x->Lock, TAG, 0, 0);
+    // Only NVMe drives: SCSI\\DiskNVMe____<model>. USB sticks and mounted images differ.
+    st = IoGetDeviceProperty(Pdo, DevicePropertyHardwareID, sizeof(id) - sizeof(WCHAR), id, &got);
+    if (NT_SUCCESS(st) || st == STATUS_BUFFER_TOO_SMALL) {
+        RtlInitUnicodeString(&have, id);
+        x->Guard = RtlPrefixUnicodeString(&want, &have, TRUE);
+    }
+    x->Lower = IoAttachDeviceToDeviceStack(d, Pdo);
+    if (x->Lower == NULL) { IoDeleteDevice(d); return STATUS_SUCCESS; }
+    d->DeviceType = x->Lower->DeviceType;
+    d->Characteristics = x->Lower->Characteristics;
+    d->AlignmentRequirement = x->Lower->AlignmentRequirement;
+    d->Flags |= x->Lower->Flags & (DO_BUFFERED_IO | DO_DIRECT_IO | DO_POWER_PAGABLE | DO_POWER_INRUSH);
+    d->Flags &= ~DO_DEVICE_INITIALIZING;
+    return STATUS_SUCCESS;
+}
+
+DRIVER_INITIALIZE DriverEntry;
+_Use_decl_annotations_
+NTSTATUS DriverEntry(PDRIVER_OBJECT Drv, PUNICODE_STRING Reg)
+{
+    ULONG i;
+
+    if (Reg->Length < sizeof(gKey) - sizeof(WCHAR)) RtlCopyMemory(gKey, Reg->Buffer, Reg->Length);
+    for (i = 0; i <= IRP_MJ_MAXIMUM_FUNCTION; i++) Drv->MajorFunction[i] = Pass;
+    Drv->MajorFunction[IRP_MJ_SCSI] = Scsi;
+    Drv->MajorFunction[IRP_MJ_PNP] = Pnp;
+    Drv->DriverExtension->AddDevice = Add;
+    return STATUS_SUCCESS;
+}
