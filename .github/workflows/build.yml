@@ -1,0 +1,96 @@
+name: Build Pi 5 wireless package
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+env:
+  UEFI_COMMIT: 21c5034
+  WIFI_COMMIT: d1d36f460ab96f37d6b28ba1f6a634cbc708b372
+
+jobs:
+  firmware:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential gcc-aarch64-linux-gnu acpica-tools python3-pyelftools uuid-dev
+      - name: Fetch rpi5-uefi at the pinned commit
+        run: |
+          git clone https://github.com/damian5466/rpi5-uefi.git
+          cd rpi5-uefi
+          git checkout "$UEFI_COMMIT"
+          for s in arm-trusted-firmware edk2 edk2-non-osi edk2-platforms; do
+            c=$(git ls-tree HEAD "$s" | awk '{print $3}')
+            u=$(git config -f .gitmodules "submodule.$s.url")
+            git -C "$s" init -q
+            git -C "$s" fetch -q --depth 1 "$u" "$c"
+            git -C "$s" checkout -q FETCH_HEAD
+          done
+          git -C edk2 submodule update --init --depth 1
+      - name: Apply the Pi 5 Wi-Fi patch
+        run: git -C rpi5-uefi/edk2-platforms apply --verbose "$GITHUB_WORKSPACE/uefi/edk2-platforms-pi5-wifi.patch"
+      - name: Build
+        shell: bash
+        run: |
+          cd rpi5-uefi
+          # Same option as the 0.1a release: settings live in RPI_NV0.bin and RPI_NV1.bin.
+          ./build.sh --edk2-flags "-D FILE_NVRAM=TRUE"
+          test -s RPI_EFI.fd
+          sha256sum RPI_EFI.fd | tee RPI_EFI.fd.sha256
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pi5-uefi-wifi
+          if-no-files-found: error
+          path: |
+            rpi5-uefi/RPI_EFI.fd
+            rpi5-uefi/RPI_EFI.fd.sha256
+
+  wifi-driver:
+    runs-on: windows-2022
+    defaults:
+      run:
+        shell: powershell
+    steps:
+      - uses: actions/checkout@v4
+      - name: Fetch the Wi-Fi driver at the pinned commit
+        run: |
+          git clone -q https://github.com/eggfly/rpi-windows-arm64-drivers.git upstream
+          if ($LASTEXITCODE) { throw 'clone failed' }
+          git -C upstream checkout -q $env:WIFI_COMMIT
+          if ($LASTEXITCODE) { throw 'checkout failed' }
+      - name: Build and test-sign
+        run: |
+          # The private key exists only on this runner and is discarded with it.
+          $cert = New-SelfSignedCertificate -Type CodeSigningCert -Subject 'CN=Pi 5 Wi-Fi test build' `
+            -CertStoreLocation Cert:\CurrentUser\My -HashAlgorithm SHA256 -NotAfter (Get-Date).AddYears(5)
+          .\upstream\drivers\wifi-cyw43455\build.ps1 -Output "$env:GITHUB_WORKSPACE\wifi\driver" -CertificateThumbprint $cert.Thumbprint
+          Export-Certificate -Cert $cert -FilePath .\wifi\pi5-wifi-test.cer | Out-Null
+          Remove-Item "Cert:\CurrentUser\My\$($cert.Thumbprint)" -DeleteKey
+      - name: Add tools and licenses
+        run: |
+          $src = 'upstream\drivers\wifi-cyw43455'
+          Copy-Item "$src\tools" wifi\tools -Recurse
+          Copy-Item "$src\COPYING", "$src\NOTICE.md", "$src\LICENSE.brcmfmac-ISC" wifi
+          "Source (GPL-3.0-or-later): https://github.com/eggfly/rpi-windows-arm64-drivers/tree/$env:WIFI_COMMIT/drivers/wifi-cyw43455" |
+            Set-Content wifi\SOURCE.txt
+      - name: Check the bundled drivers were not altered
+        run: |
+          $m = Get-Content damian\manifest.json -Raw | ConvertFrom-Json
+          foreach ($f in $m.Files) {
+            if ((Get-FileHash "damian\$($f.Path)" -Algorithm SHA256).Hash -ne $f.SHA256) { throw "Changed: $($f.Path)" }
+          }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pi5-wireless-complete
+          if-no-files-found: error
+          path: |
+            Install.ps1
+            README.md
+            damian
+            firmware
+            uefi
+            wifi

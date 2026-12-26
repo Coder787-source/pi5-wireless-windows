@@ -1,0 +1,538 @@
+{
+  "SchemaVersion": 1,
+  "Architecture": "ARM64",
+  "Configuration": "Release",
+  "SourceRevision": "c445c6e1345b14cf7c9e0a545411d2b5b37f9403",
+  "CertificateThumbprint": "0348B85DA9D6D838F6274F3A112172384F3EC2C0",
+  "CertificateExpires": "2027-09-23T03:01:11.0000000Z",
+  "Packages": [
+    {
+      "Name": "rp1-service",
+      "Inf": "rp1-service/pi5rp1.inf",
+      "DriverVer": "09/23/2026,0.4.0.1"
+    },
+    {
+      "Name": "rp1-clocks",
+      "Inf": "rp1-clocks/pi5rp1clock.inf",
+      "DriverVer": "09/23/2026,0.3.0.1"
+    },
+    {
+      "Name": "rp1-gpio",
+      "Inf": "rp1-gpio/pi5gpio.inf",
+      "DriverVer": "09/23/2026,0.3.0.1"
+    },
+    {
+      "Name": "bcm2712-gpio",
+      "Inf": "bcm2712-gpio/pi5bcmgpio.inf",
+      "DriverVer": "09/23/2026,0.1.0.4"
+    },
+    {
+      "Name": "bcm2712-uart",
+      "Inf": "bcm2712-uart/pi5bcmuart.inf",
+      "DriverVer": "09/23/2026,0.1.0.8"
+    },
+    {
+      "Name": "cyw-bluetooth",
+      "Inf": "cyw-bluetooth/pi5bluetooth.inf",
+      "DriverVer": "09/24/2026,0.1.0.18"
+    },
+    {
+      "Name": "bcm2712-platform",
+      "Inf": "bcm2712-platform/pi5platform.inf",
+      "DriverVer": "09/23/2026,0.3.0.0"
+    },
+    {
+      "Name": "rp1-fan",
+      "Inf": "rp1-fan/pi5fan.inf",
+      "DriverVer": "09/23/2026,0.3.0.0"
+    },
+    {
+      "Name": "rp1-uart",
+      "Inf": "rp1-uart/pi5uart.inf",
+      "DriverVer": "09/23/2026,0.2.0.0"
+    },
+    {
+      "Name": "rp1-i2c",
+      "Inf": "rp1-i2c/pi5i2c.inf",
+      "DriverVer": "09/23/2026,0.2.0.0"
+    },
+    {
+      "Name": "rp1-spi",
+      "Inf": "rp1-spi/pi5spi.inf",
+      "DriverVer": "09/23/2026,0.2.0.0"
+    },
+    {
+      "Name": "rp1-dma",
+      "Inf": "rp1-dma/pi5dma.inf",
+      "DriverVer": "09/23/2026,0.1.0.2"
+    },
+    {
+      "Name": "rp1-ethernet",
+      "Inf": "rp1-ethernet/pi5ethernet.inf",
+      "DriverVer": "09/23/2026,0.3.0.1"
+    },
+    {
+      "Name": "pi5-board",
+      "Inf": "pi5-board/pi5board.inf",
+      "DriverVer": "09/23/2026,0.1.0.1"
+    },
+    {
+      "Name": "pi5-graph",
+      "Inf": "pi5-graph/pi5graph.inf",
+      "DriverVer": "09/24/2026,0.1.0.1"
+    },
+    {
+      "Name": "pi5-mailbox",
+      "Inf": "pi5-mailbox/pi5mailbox.inf",
+      "DriverVer": "09/27/2026,0.1.0.16"
+    },
+    {
+      "Name": "pi5-fclk",
+      "Inf": "pi5-fclk/pi5fclk.inf",
+      "DriverVer": "09/27/2026,0.1.0.9"
+    },
+    {
+      "Name": "pi5-pm",
+      "Inf": "pi5-pm/pi5pm.inf",
+      "DriverVer": "09/24/2026,0.1.0.4"
+    },
+    {
+      "Name": "pi5-iommu",
+      "Inf": "pi5-iommu/pi5iommu.inf",
+      "DriverVer": "09/24/2026,0.1.0.7"
+    },
+    {
+      "Name": "pi5-v3d",
+      "Inf": "pi5-v3d/pi5v3d.inf",
+      "DriverVer": "09/27/2026,0.1.0.22"
+    },
+    {
+      "Name": "pi5-graphics",
+      "Inf": "pi5-graphics/pi5graphics.inf",
+      "DriverVer": "09/27/2026,0.1.0.161"
+    },
+    {
+      "Name": "pi5-nvram",
+      "Inf": "pi5-nvram/pi5nvram.inf",
+      "DriverVer": "09/21/2026,0.1.0.2"
+    }
+  ],
+  "Files": [
+    {
+      "Path": "bcm2712-gpio/pi5bcmgpio.cat",
+      "SHA256": "ffd198100d9620b402ada2d309fb8c5bd27bca28e70b31f28cb47f688b5d1809"
+    },
+    {
+      "Path": "bcm2712-gpio/pi5bcmgpio.inf",
+      "SHA256": "ec2b51f6ade9588f12052d540e15f33e2a07bbb8f96cddac7de3e76a34b42a3f"
+    },
+    {
+      "Path": "bcm2712-gpio/Pi5BcmGpio.sys",
+      "SHA256": "7b8cc4fcb40e0f54d4135c7213b7785f5dbac3603af246a4c51c4138ad053440"
+    },
+    {
+      "Path": "bcm2712-gpio/README.md",
+      "SHA256": "d63f179e7491e0dc2b5428660c76283d6a561113201d4fae9b9e1f73b82af685"
+    },
+    {
+      "Path": "bcm2712-platform/pi5platform.cat",
+      "SHA256": "a0aff2e30954957e9a6e9b3139fb8165af97f1d7192b1a554d4436eaa92adcf6"
+    },
+    {
+      "Path": "bcm2712-platform/pi5platform.inf",
+      "SHA256": "c95d6291476ae7a1c90f0546f3b234617e0a89eb75447326a5c67f403fe4e9fe"
+    },
+    {
+      "Path": "bcm2712-platform/Pi5Platform.sys",
+      "SHA256": "1c559d18f9bbb2cdd679e558106d0038f762d0264ed11fd8930e7ca500a273a4"
+    },
+    {
+      "Path": "bcm2712-platform/README.md",
+      "SHA256": "c1a6f1d38e129d3221f1cfbda3c4e45fc539b4157a04c37321b1fa723047e98f"
+    },
+    {
+      "Path": "bcm2712-uart/pi5bcmuart.cat",
+      "SHA256": "8889a9ed09f88131e12f551b7c2e9e09b63d3270ed6831091480f0ddd8fd0e43"
+    },
+    {
+      "Path": "bcm2712-uart/pi5bcmuart.inf",
+      "SHA256": "8a0f413e97ef2d46a12820c5b8869eba88c09b61d6c7bcafcbfcad5392f2ae9a"
+    },
+    {
+      "Path": "bcm2712-uart/Pi5BcmUart.sys",
+      "SHA256": "f7cba51d8d9043ceed4c11b5ff7e18b1d71497d7b55b7f8fc93e6df9f64c7a45"
+    },
+    {
+      "Path": "bcm2712-uart/README.md",
+      "SHA256": "a827c0f13da87cd31b0a9cb16ad98f6cbeede6c154c9904caf84370c4e9997cc"
+    },
+    {
+      "Path": "cyw-bluetooth/FIRMWARE-LICENSE.txt",
+      "SHA256": "de4c89c6666ba11faf711c7eb6d1983a1a764d268a5b38f8ebb0a621218f0003"
+    },
+    {
+      "Path": "cyw-bluetooth/LICENSE.txt",
+      "SHA256": "07639618c7b94ab9953cc61715f6325877e1854dca611ed9b1bd54497cf5e93a"
+    },
+    {
+      "Path": "cyw-bluetooth/pi5bluetooth.cat",
+      "SHA256": "233c1a1cf0abe9d8c24f2938d0c2faa749dc2f668b0bc6db1b1c215bbc083e82"
+    },
+    {
+      "Path": "cyw-bluetooth/pi5bluetooth.inf",
+      "SHA256": "20463f0c11a90b7041726e4adfdd04d2e4046a454a62192892b3d49d02e7b5de"
+    },
+    {
+      "Path": "cyw-bluetooth/Pi5Bluetooth.sys",
+      "SHA256": "33219ef3ea4fc502a5498cd2c998786ac7021a5250eb9c8eecff3cfed45808f6"
+    },
+    {
+      "Path": "cyw-bluetooth/README.md",
+      "SHA256": "ee131818e9611bf7b60e6f31b02cb6b20fe79151e8b7ab60613eb5264821cc98"
+    },
+    {
+      "Path": "install.ps1",
+      "SHA256": "40732b18e9f7c8a32faf34194989ba672ff2add48fe3028a7e2483e28b5cf448"
+    },
+    {
+      "Path": "INSTALL.txt",
+      "SHA256": "055d8e1c9534e88ccd0261e972ffef206b004a3456ca308de27229a560c0c3de"
+    },
+    {
+      "Path": "pi5-board/pi5board.cat",
+      "SHA256": "4beb8b4cac01216813be5ed6768f5a726a6f42295f989705c8c2e127c5ef34e9"
+    },
+    {
+      "Path": "pi5-board/pi5board.inf",
+      "SHA256": "35262398276516408540e45935c0c2ab2a2d7ff77ede18c91e98e952fc22f1e8"
+    },
+    {
+      "Path": "pi5-board/Pi5Board.sys",
+      "SHA256": "bf1bdcebdd745ba2a150374ea708bcc2459522ee0e5e1505adc494c3a851df5a"
+    },
+    {
+      "Path": "pi5-board/Pi5BoardTool.exe",
+      "SHA256": "4c3c0de48698359c1aa91488659b595897a339690026641f25dd1383eb921a27"
+    },
+    {
+      "Path": "pi5-board/README.md",
+      "SHA256": "98fd5620700d46dab304015c152c791ab8dd31df56cd9d2038db4d7399069a2c"
+    },
+    {
+      "Path": "pi5-fclk/pi5fclk.cat",
+      "SHA256": "ab07579ba393c848ac65c3fa7b131e9420b265f8777f5b8a56f679cf409be86e"
+    },
+    {
+      "Path": "pi5-fclk/pi5fclk.inf",
+      "SHA256": "b4cf8370f941a5bc293a25db52997f3f5228c5e3d42ff69c176f97193ca9b1d2"
+    },
+    {
+      "Path": "pi5-fclk/Pi5Fclk.sys",
+      "SHA256": "4b65f6275330807a9763f0d76006880db751011576cfcecb507f9d83cf9ef9af"
+    },
+    {
+      "Path": "pi5-fclk/README.md",
+      "SHA256": "a4e6d0d82c066563b17ee9e4c6a4f14bd37993bbf723d97b1ca500480d0adddd"
+    },
+    {
+      "Path": "pi5-graph/pi5graph.cat",
+      "SHA256": "917cfea5c647fcca6e7a1e38737a7eab5c30ffacb26d1e627697fcecffebf326"
+    },
+    {
+      "Path": "pi5-graph/pi5graph.inf",
+      "SHA256": "1c6fb2e823b551371cbd33fb58c6ccf96896a104484c1c1cbf3b41a79904ada9"
+    },
+    {
+      "Path": "pi5-graph/Pi5Graph.sys",
+      "SHA256": "6b415377b38bd9b46bdb34e7e79fd48506307e72f5c97d911e291c3bb2620d11"
+    },
+    {
+      "Path": "pi5-graph/Pi5GraphTool.exe",
+      "SHA256": "2af52591c23a13b4d2c23fdccd19c2a6f0f7b1e760e6d97356747af3118909ac"
+    },
+    {
+      "Path": "pi5-graph/README.md",
+      "SHA256": "dc60b180c9c58030bd4174340da0b1ee51a5408cfb2c97f93812b3edcf4d97fe"
+    },
+    {
+      "Path": "pi5-graphics/EDID-LICENSE.txt",
+      "SHA256": "3c67e723825b8a5fc9ba77fa64f602a7eb5722924b0f35d90a3b4075937baed3"
+    },
+    {
+      "Path": "pi5-graphics/LICENSE.txt",
+      "SHA256": "07639618c7b94ab9953cc61715f6325877e1854dca611ed9b1bd54497cf5e93a"
+    },
+    {
+      "Path": "pi5-graphics/Pi5D3D.dll",
+      "SHA256": "a39b3b63bc9ed2d283ec6036a916ce07863bde1b7c487824514548f7ca9ddeab"
+    },
+    {
+      "Path": "pi5-graphics/pi5graphics.cat",
+      "SHA256": "f8ce3787640a9d8893c7cf99dd5ed391e87626784454440438bf55d8a61af853"
+    },
+    {
+      "Path": "pi5-graphics/pi5graphics.inf",
+      "SHA256": "bfe5e5f9850d49e3cd0da5b588e26a3a748405972607267f85a9f316fe5c6184"
+    },
+    {
+      "Path": "pi5-graphics/Pi5Graphics.sys",
+      "SHA256": "6d1a5d64238e99a873b406e0685a0f401c24c75cc61770270356f2ab81fbcc68"
+    },
+    {
+      "Path": "pi5-graphics/Pi5GraphicsPower.sys",
+      "SHA256": "811e8148a28184f1c43cb4c9c383ca1b49dfb2bbcb91fc3cf9bbd5aca12ed925"
+    },
+    {
+      "Path": "pi5-graphics/README.md",
+      "SHA256": "01eafc96ef8ae720fd61bc5b095680c8e06ed1d3b3afd6e041e53a607c864045"
+    },
+    {
+      "Path": "pi5-iommu/pi5iommu.cat",
+      "SHA256": "1264ce2daecc82c458b886288db720cee521802018fba6851c11761be000b817"
+    },
+    {
+      "Path": "pi5-iommu/pi5iommu.inf",
+      "SHA256": "9ec38db5759058178c38d88a2da8fa81c21d9e4e6e1b12acf390b0d81fce36f5"
+    },
+    {
+      "Path": "pi5-iommu/Pi5Iommu.sys",
+      "SHA256": "fd5cd5115cdb791d4e469aac02b101e9c433839ae4d250e90b67174e7ba58932"
+    },
+    {
+      "Path": "pi5-iommu/README.md",
+      "SHA256": "57cfba8a3a7a0c755466a1b6d976e0750f8c3b4210290348606243f42462ad89"
+    },
+    {
+      "Path": "pi5-mailbox/pi5mailbox.cat",
+      "SHA256": "4d9f5cdc43608d9aa13d8e8c07bcb6291bf1b4e47c5c3cee687d9ed43ab62a45"
+    },
+    {
+      "Path": "pi5-mailbox/pi5mailbox.inf",
+      "SHA256": "4588084f703a09c5bf932d8aa41edc94f67cf1360573ac93dbb875e94a9ef23a"
+    },
+    {
+      "Path": "pi5-mailbox/Pi5Mailbox.sys",
+      "SHA256": "8398c7e7e90415a8a1fdc852c7d8c4b3ae5620b7b9dd60ed9d9388816d2ec25e"
+    },
+    {
+      "Path": "pi5-mailbox/README.md",
+      "SHA256": "626556a5edc08557f0bfde4f15c43b4af34cb72a26145e5c7edcf1310b3a47d1"
+    },
+    {
+      "Path": "pi5-nvram/pi5nvram.cat",
+      "SHA256": "d113222562092f980b9093c74d7596d7864d13f9486b1f642b2a342ccc4b6141"
+    },
+    {
+      "Path": "pi5-nvram/pi5nvram.inf",
+      "SHA256": "614488030aa00d022ca411dd2eb28caa2ebc5f137cb0f678336cc74267edc703"
+    },
+    {
+      "Path": "pi5-nvram/Pi5Nvram.sys",
+      "SHA256": "3455d41c8865ef033577bc5512b6957e61737457143d8736995e835b6cb943a4"
+    },
+    {
+      "Path": "pi5-nvram/README.md",
+      "SHA256": "1f264e4cab7631fbec3d72dc508175335c4bca1e0c7ed67dca590d57761b302d"
+    },
+    {
+      "Path": "pi5-pm/pi5pm.cat",
+      "SHA256": "380c8b72c250d370d6db084af09639cf83ddc16e72e450f2cb2fbc2bc59e0e8a"
+    },
+    {
+      "Path": "pi5-pm/pi5pm.inf",
+      "SHA256": "f415035edada0399074e045f806e04b238cbef0eff8bb8ce471f0a9ea3b7e421"
+    },
+    {
+      "Path": "pi5-pm/Pi5Pm.sys",
+      "SHA256": "2a81605629b26b03c40980505cc2f07dc2cf24caa8a79d8843dd846281ec711e"
+    },
+    {
+      "Path": "pi5-pm/README.md",
+      "SHA256": "3368dfdc1415e2addfc5126833555bbbd8e82c7cbc3fe6868189ef6dd5f3fa11"
+    },
+    {
+      "Path": "pi5-v3d/pi5v3d.cat",
+      "SHA256": "d27ce89cc464435d712119c5f77296fb8961e2f9eb570c8796c97dea68e55552"
+    },
+    {
+      "Path": "pi5-v3d/pi5v3d.inf",
+      "SHA256": "68adf8f2abb0013abbfdf2c71336381d441cd3cb1a27b26bcf7682812836a25b"
+    },
+    {
+      "Path": "pi5-v3d/Pi5V3d.sys",
+      "SHA256": "ee669fe0dd61f12223be87964335eab18dbb7bc120ca8a3253271844d563bc36"
+    },
+    {
+      "Path": "pi5-v3d/README.md",
+      "SHA256": "c1812a2635c15527ef42a51d992ebcacf3b96acbf1d54e266f5aafb61f98646a"
+    },
+    {
+      "Path": "README.md",
+      "SHA256": "a596b709802c05e5ecf8160e5fa42b3395bf719950efc8128e77a5fd471d49f1"
+    },
+    {
+      "Path": "rp1-clocks/pi5rp1clock.cat",
+      "SHA256": "18a79a21adff73d055dcfb39d476d722f750ffad124e16ec39f18033ef9c0a5f"
+    },
+    {
+      "Path": "rp1-clocks/pi5rp1clock.inf",
+      "SHA256": "edb333a0dc98d217989be29a844aa44f1ffec97a22f5043a022145d08d0cca9b"
+    },
+    {
+      "Path": "rp1-clocks/Pi5Rp1Clock.sys",
+      "SHA256": "6f363d39d95a6f834ffb5ecfd3f474af85382ad5a7b3e8a3c0a6ca0eee59e8ce"
+    },
+    {
+      "Path": "rp1-clocks/README.md",
+      "SHA256": "51b40da3b7e5993613b54f546ba3f122d7b3500ed6f89d315ae25b86a358cb34"
+    },
+    {
+      "Path": "rp1-dma/pi5dma.cat",
+      "SHA256": "148d073807f25efca592f318f2a0f0df24c805d46a02f0958c29692880024750"
+    },
+    {
+      "Path": "rp1-dma/pi5dma.inf",
+      "SHA256": "d77bafe377275b87673dc594530c728395bc56342c9a9df012e2f158b68baefc"
+    },
+    {
+      "Path": "rp1-dma/Pi5Dma.sys",
+      "SHA256": "77f0da3c7943348574c0a32a68bac9af22c434a14274cf8c78331aa97d99662f"
+    },
+    {
+      "Path": "rp1-dma/README.md",
+      "SHA256": "4a0bc3b3afea927fd52e60e3de4b6d2323da383971447f172e3836635c939bd1"
+    },
+    {
+      "Path": "rp1-ethernet/pi5ethernet.cat",
+      "SHA256": "66a2f221d491a75367ab676f3cdd75f3f727d2a66ab15a1402a774d66feb4ad8"
+    },
+    {
+      "Path": "rp1-ethernet/pi5ethernet.inf",
+      "SHA256": "fd6d4e9076f39cbaead789cbb2e81e60380e873b8675a623c91fafbc0f3b71fc"
+    },
+    {
+      "Path": "rp1-ethernet/Pi5Ethernet.sys",
+      "SHA256": "846193b2443dabf139e404892d39b86ec185a66e0cb0e5cb652b9bd9ecad5122"
+    },
+    {
+      "Path": "rp1-ethernet/README.md",
+      "SHA256": "8f76687cf85879ed4beab40e8573062b9726347999c1d4aa198b7c535dfa5e43"
+    },
+    {
+      "Path": "rp1-fan/pi5fan.cat",
+      "SHA256": "5e1be147b4ce9c1c8f7bc7297f1450fd4fdad29cc37d258df687dc5fd9064bfe"
+    },
+    {
+      "Path": "rp1-fan/pi5fan.inf",
+      "SHA256": "89dd4a97f28158253bf2f78ca2f3867e818721adf4d679b11025cea3f196d159"
+    },
+    {
+      "Path": "rp1-fan/Pi5Fan.sys",
+      "SHA256": "7b9bfaac6c18d0600bad568d67c82594fda038728cd74ac5cacd406e2a261e48"
+    },
+    {
+      "Path": "rp1-fan/README.md",
+      "SHA256": "6f6fe057bf71cc035c25b525cbe49f12d0b66667a0b5742c43dfc9b346dee668"
+    },
+    {
+      "Path": "rp1-gpio/pi5gpio.cat",
+      "SHA256": "465fc5bdd3f329c4e9a264ba9533fd5e943805bdd196241efecc39723b005562"
+    },
+    {
+      "Path": "rp1-gpio/pi5gpio.inf",
+      "SHA256": "78190a79d1b5c1305d6abb6d581d1b103793af37a6ba20201f6ea2280fdd8c16"
+    },
+    {
+      "Path": "rp1-gpio/Pi5Gpio.sys",
+      "SHA256": "7e41fb1e504482e4dea00d31486b7099bfbe9ca09dea4b98f22b0a931925b053"
+    },
+    {
+      "Path": "rp1-gpio/Pi5GpioTool.exe",
+      "SHA256": "e35eb31fe39954f784c60c1b3a6208571dc52c0cf208a507338ebd43c26641a8"
+    },
+    {
+      "Path": "rp1-gpio/README.md",
+      "SHA256": "2eaf5310a8be9fffeae0376ef5b54779b82b9853fd70aec29311417fa0308252"
+    },
+    {
+      "Path": "rp1-i2c/pi5i2c.cat",
+      "SHA256": "dc088e07e27bfb563cc8b4e1713a24a2c14563cc2153a9cecefc2a0971c66940"
+    },
+    {
+      "Path": "rp1-i2c/pi5i2c.inf",
+      "SHA256": "41f983a8d530631fb926bdb611339cddc91f405fb05f05a4a4e71f1160745241"
+    },
+    {
+      "Path": "rp1-i2c/Pi5I2c.sys",
+      "SHA256": "fc425238bb764cc9ee7d3fd923d644844342af42a262af1c05a919b4481786b4"
+    },
+    {
+      "Path": "rp1-i2c/Pi5I2cTool.exe",
+      "SHA256": "c76ce85b4adaf37ddc054a1fc8f1a1f8cb21fe7ca200c8a85dd32b6f53b70198"
+    },
+    {
+      "Path": "rp1-i2c/README.md",
+      "SHA256": "3bbd1867804c839de4c909f8800bf07ee7cf4ef3bcff5e3cd3f71f68cd51151e"
+    },
+    {
+      "Path": "rp1-service/pi5rp1.cat",
+      "SHA256": "45d9a5b0932a63eb7bdb979f1f6d9ac390b4a3e8939769bc62573dd8072c626c"
+    },
+    {
+      "Path": "rp1-service/pi5rp1.inf",
+      "SHA256": "25985fa4e06862d7abcf9319ad2ccd5c3e34d5dca4885b2bf02115376db74d30"
+    },
+    {
+      "Path": "rp1-service/Pi5Rp1.sys",
+      "SHA256": "19e547b46cd035d471a6dbc3f8c7f2feb3420e63e19a311cc916b15854cf2474"
+    },
+    {
+      "Path": "rp1-service/README.md",
+      "SHA256": "b199bc849166f522dd0588d1a584c78ab9374b43ee5560d837b1dfa9c638fd31"
+    },
+    {
+      "Path": "rp1-spi/pi5spi.cat",
+      "SHA256": "f7e93766780c4e01334253672c73440160e1bf64721ddae6aa9fb843e74699e6"
+    },
+    {
+      "Path": "rp1-spi/pi5spi.inf",
+      "SHA256": "25550da0580d36a5213ca40c1c984979841b3e97e86e50848d0cdda424baa24a"
+    },
+    {
+      "Path": "rp1-spi/Pi5Spi.sys",
+      "SHA256": "93c903b78f98cc9d9ed70608783249979606034c130ac54ec624f5c8999965b7"
+    },
+    {
+      "Path": "rp1-spi/Pi5SpiTool.exe",
+      "SHA256": "41eb0a537690b76b217137a129b76d40454ec6beae170cbbec705b6f2efb7c75"
+    },
+    {
+      "Path": "rp1-spi/README.md",
+      "SHA256": "7cd3af0de11118dc0f3272778974ae42cd6cb2bad919366aea400b9ea409fa8b"
+    },
+    {
+      "Path": "rp1-uart/pi5uart.cat",
+      "SHA256": "423fbf066197cfea642dd4b98dec72f3843f4ebc02f20de8ce996be4010d93e7"
+    },
+    {
+      "Path": "rp1-uart/pi5uart.inf",
+      "SHA256": "e0f4f837e3625951e1a57fdec3f416f9c3f61e15f209c2722240b1f6476af958"
+    },
+    {
+      "Path": "rp1-uart/Pi5Uart.sys",
+      "SHA256": "3a3015ea473ba2d726f9db5412b10e1f7e8c6fe24b18476baa7f8fd31097bb45"
+    },
+    {
+      "Path": "rp1-uart/Pi5UartTool.exe",
+      "SHA256": "b2f56c3ae56fe50d59a9b15382f92f6aee3f6a72fa0a3b3cea16c0ecc0c62310"
+    },
+    {
+      "Path": "rp1-uart/README.md",
+      "SHA256": "cade9cc759616a85ba0d6697d633bf0ee3e364c8ffb1f3d091fc84f4880382bf"
+    },
+    {
+      "Path": "RPi5-test.cer",
+      "SHA256": "83a87c718cb4135996129785979a601d405fe911f5a7cba3f616f20bc02142a9"
+    }
+  ]
+}

@@ -1,0 +1,11 @@
+Drivers by damian5466, release 0.1a, unmodified and signed by their author:
+https://github.com/damian5466/rpi5-windows-drivers/releases/tag/0.1a
+Release ZIP SHA-256: 6ceb2086f1605d23c17cce836741271bf79c213faa02f54fc9534c459e9c7cf0
+Source revision (from manifest.json): c445c6e1345b14cf7c9e0a545411d2b5b37f9403
+
+Changed for this bundle: the nvme package was removed because it contains a
+modified Microsoft driver, and manifest.json no longer lists it. SOURCE.txt and
+LICENSE-BSD-2-Clause-Patent.txt were added.
+
+Source files marked BSD-2-Clause-Patent use the license in this folder. The
+Bluetooth and graphics packages carry their own license files.

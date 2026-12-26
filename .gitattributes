@@ -1,0 +1,4 @@
+# These files are hashed or signed: never convert their line endings.
+damian/** -text
+firmware/** -text
+uefi/** -text

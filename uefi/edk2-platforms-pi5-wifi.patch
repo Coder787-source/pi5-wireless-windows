@@ -1,0 +1,162 @@
+diff --git a/Platform/RaspberryPi/RPi5/Drivers/RpiPlatformDxe/Peripherals.c b/Platform/RaspberryPi/RPi5/Drivers/RpiPlatformDxe/Peripherals.c
+index e3410ae..91fd30a 100644
+--- a/Platform/RaspberryPi/RPi5/Drivers/RpiPlatformDxe/Peripherals.c
++++ b/Platform/RaspberryPi/RPi5/Drivers/RpiPlatformDxe/Peripherals.c
+@@ -9,10 +9,12 @@
+ #include <Uefi.h>
+ #include <IndustryStandard/Bcm2712.h>
+ #include <IndustryStandard/Bcm2712Pinctrl.h>
++#include <Library/BaseMemoryLib.h>
+ #include <Library/Bcm2712GpioLib.h>
+ #include <Library/DebugLib.h>
+ #include <Library/FdtLib.h>
+ #include <Library/FdtPlatformLib.h>
++#include <Library/IoLib.h>
+ #include <Library/UefiBootServicesTableLib.h>
+ #include <Library/UefiRuntimeServicesTableLib.h>
+ #include <Protocol/BrcmStbSdhciDevice.h>
+@@ -63,6 +65,105 @@ RegisterSdControllers (
+   return Status;
+ }
+ 
++//
++// SDIO2 (Wi-Fi) host configuration block, as in Linux sdhci-brcmstb.c.
++//
++#define SDIO_CFG_CTRL                  0x00
++#define  SDIO_CFG_CTRL_SDCD_N_TEST_EN  BIT31
++#define  SDIO_CFG_CTRL_SDCD_N_TEST_LEV BIT30
++#define SDIO_CFG_SD_PIN_SEL            0x44
++#define  SDIO_CFG_SD_PIN_SEL_MASK      0x3
++#define  SDIO_CFG_SD_PIN_SEL_SD        BIT1
++#define SDIO_CFG_CQ_CAPABILITY         0x4C
++#define  SDIO_CFG_CQ_CAPABILITY_VALUE  ((3 << 12) | 200)
++
++// SD2 is function 1 on GPIO 30-35 on D0; the GIO_PINxx_ALT_SD2 values are C0/C1.
++#define WIFI_SD2_FUNCTION_D0           1
++
++#define WIFI_WL_ON_PIN                 28
++#define WIFI_POWER_OFF_US              20000
++#define WIFI_POWER_ON_US               150000  // wl-on-reg startup-delay-us
++
++/**
++  Prepare the SDIO2 host and power-cycle the CYW43455.
++
++  Linux toggles WL_ON through the wl-on-reg regulator before it initializes the
++  card. Windows never does, so a chip left in 1.8 V signaling by a previous
++  session would not answer after a warm reboot.
++**/
++STATIC
++VOID
++InitWifi (
++  VOID
++  )
++{
++  MmioAndThenOr32 (
++    BCM2712_BRCMSTB_SDIO2_CFG_BASE + SDIO_CFG_CTRL,
++    ~(UINT32)SDIO_CFG_CTRL_SDCD_N_TEST_LEV,
++    SDIO_CFG_CTRL_SDCD_N_TEST_EN
++    );
++  MmioWrite32 (
++    BCM2712_BRCMSTB_SDIO2_CFG_BASE + SDIO_CFG_CQ_CAPABILITY,
++    SDIO_CFG_CQ_CAPABILITY_VALUE
++    );
++  MmioAndThenOr32 (
++    BCM2712_BRCMSTB_SDIO2_CFG_BASE + SDIO_CFG_SD_PIN_SEL,
++    ~(UINT32)SDIO_CFG_SD_PIN_SEL_MASK,
++    SDIO_CFG_SD_PIN_SEL_SD
++    );
++
++  GpioWrite (BCM2712_GIO, WIFI_WL_ON_PIN, FALSE);
++  GpioSetDirection (BCM2712_GIO, WIFI_WL_ON_PIN, BCM2712_GPIO_PIN_OUTPUT);
++  gBS->Stall (WIFI_POWER_OFF_US);
++  GpioWrite (BCM2712_GIO, WIFI_WL_ON_PIN, TRUE);
++  gBS->Stall (WIFI_POWER_ON_US);
++}
++
++/**
++  Publish the board's Wi-Fi MAC address, which the VideoCore firmware stores in
++  the device tree, as the volatile variable "WlanMacAddress" (6 bytes). The
++  CYW43455 OTP only contains a placeholder address.
++**/
++STATIC
++VOID
++PublishWifiMacAddress (
++  VOID
++  )
++{
++  VOID         *Fdt;
++  CONST UINT8  *Mac;
++  INT32        Node;
++  INT32        Length;
++  EFI_STATUS   Status;
++
++  Fdt = FdtPlatformGetBase ();
++  if (Fdt == NULL) {
++    return;
++  }
++
++  Node = FdtPathOffset (Fdt, "/axi/mmc@1100000/wifi@1");
++  if (Node < 0) {
++    return;
++  }
++
++  Mac = FdtGetProp (Fdt, Node, "local-mac-address", &Length);
++  if ((Mac == NULL) || (Length != 6) || ((Mac[0] & BIT0) != 0) || IsZeroBuffer (Mac, 6)) {
++    DEBUG ((DEBUG_WARN, "%a: no Wi-Fi MAC address in the device tree\n", __func__));
++    return;
++  }
++
++  Status = gRT->SetVariable (
++                  L"WlanMacAddress",
++                  &gRpiPlatformFormSetGuid,
++                  EFI_VARIABLE_BOOTSERVICE_ACCESS | EFI_VARIABLE_RUNTIME_ACCESS,
++                  6,
++                  (VOID *)Mac
++                  );
++  if (EFI_ERROR (Status)) {
++    DEBUG ((DEBUG_WARN, "%a: SetVariable: %r\n", __func__, Status));
++  }
++}
++
+ STATIC
+ EFI_STATUS
+ EFIAPI
+@@ -94,22 +195,20 @@ InitGpioPinctrls (
+   GpioSetPull (BCM2712_GIO_AON, 5, BCM2712_GPIO_PIN_PULL_UP);
+ 
+   // Route SDIO to Wi-Fi
+-  GpioSetFunction (BCM2712_GIO, 30, GIO_PIN30_ALT_SD2);
++  GpioSetFunction (BCM2712_GIO, 30, IsD0 ? WIFI_SD2_FUNCTION_D0 : GIO_PIN30_ALT_SD2);
+   GpioSetPull (BCM2712_GIO, 30, BCM2712_GPIO_PIN_PULL_NONE);
+-  GpioSetFunction (BCM2712_GIO, 31, GIO_PIN31_ALT_SD2);
++  GpioSetFunction (BCM2712_GIO, 31, IsD0 ? WIFI_SD2_FUNCTION_D0 : GIO_PIN31_ALT_SD2);
+   GpioSetPull (BCM2712_GIO, 31, BCM2712_GPIO_PIN_PULL_UP);
+-  GpioSetFunction (BCM2712_GIO, 32, GIO_PIN32_ALT_SD2);
++  GpioSetFunction (BCM2712_GIO, 32, IsD0 ? WIFI_SD2_FUNCTION_D0 : GIO_PIN32_ALT_SD2);
+   GpioSetPull (BCM2712_GIO, 32, BCM2712_GPIO_PIN_PULL_UP);
+-  GpioSetFunction (BCM2712_GIO, 33, GIO_PIN33_ALT_SD2);
++  GpioSetFunction (BCM2712_GIO, 33, IsD0 ? WIFI_SD2_FUNCTION_D0 : GIO_PIN33_ALT_SD2);
+   GpioSetPull (BCM2712_GIO, 33, BCM2712_GPIO_PIN_PULL_UP);
+-  GpioSetFunction (BCM2712_GIO, 34, GIO_PIN34_ALT_SD2);
++  GpioSetFunction (BCM2712_GIO, 34, IsD0 ? WIFI_SD2_FUNCTION_D0 : GIO_PIN34_ALT_SD2);
+   GpioSetPull (BCM2712_GIO, 34, BCM2712_GPIO_PIN_PULL_UP);
+-  GpioSetFunction (BCM2712_GIO, 35, GIO_PIN35_ALT_SD2);
++  GpioSetFunction (BCM2712_GIO, 35, IsD0 ? WIFI_SD2_FUNCTION_D0 : GIO_PIN35_ALT_SD2);
+   GpioSetPull (BCM2712_GIO, 35, BCM2712_GPIO_PIN_PULL_UP);
+ 
+-  // wl_on_reg
+-  GpioWrite (BCM2712_GIO, 28, TRUE);
+-  GpioSetDirection (BCM2712_GIO, 28, BCM2712_GPIO_PIN_OUTPUT);
++  InitWifi ();
+ 
+   return EFI_SUCCESS;
+ }
+@@ -192,6 +291,8 @@ SetupPeripheralVariables (
+   EFI_STATUS    Status;
+   UINTN         Size;
+ 
++  PublishWifiMacAddress ();
++
+   Size = sizeof (BCM2712_PCIE_CONTROLLER_SETTINGS);
+   Status = gRT->GetVariable (L"Pcie1Settings",
+                   &gRpiPlatformFormSetGuid,
