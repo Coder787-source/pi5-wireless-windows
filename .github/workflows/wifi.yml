@@ -22,6 +22,15 @@ jobs:
           if ($LASTEXITCODE) { throw 'checkout failed' }
           git -C upstream apply --verbose --ignore-whitespace "$env:GITHUB_WORKSPACE\wifi\wifi-keep-connected-bss.patch"
           if ($LASTEXITCODE) { throw 'patch failed' }
+      - name: Use the chip firmware Raspberry Pi OS ships (7.45.265)
+        run: |
+          $u = 'https://raw.githubusercontent.com/RPi-Distro/firmware-nonfree/323b1ec66b69c7b8f0f5cfa47e282d085b2e129e/debian/added-firmware/cypress/'
+          $d = 'upstream\drivers\wifi-cyw43455\fw\'
+          foreach ($f in @('cyfmac43455-sdio-standard.bin', 'brcmfmac43455-sdio.bin', 'D608F866582519C0A28D86DB43040F4F1B98DD1D153E72E9752586546B4A36C3'),
+                         @('cyfmac43455-sdio.clm_blob', 'brcmfmac43455-sdio.clm_blob', '9823842CAE9FB9A5DD1E5FB31F595516EC7DEEE341354BEF30BB3026EEE29CC1')) {
+            Invoke-WebRequest ($u + $f[0]) -OutFile ($d + $f[1]) -UseBasicParsing
+            if ((Get-FileHash ($d + $f[1])).Hash -ne $f[2]) { throw "wrong file: $($f[0])" }
+          }
       - name: Build and test-sign
         run: |
           $cert = New-SelfSignedCertificate -Type CodeSigningCert -Subject 'CN=Pi 5 Wi-Fi test build' `

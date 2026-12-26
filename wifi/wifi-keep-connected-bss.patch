@@ -1,5 +1,5 @@
 diff --git a/drivers/wifi-cyw43455/inf/cyw43455.inf b/drivers/wifi-cyw43455/inf/cyw43455.inf
-index 058b9b8..b7cd85d 100644
+index 058b9b8..fdc8972 100644
 --- a/drivers/wifi-cyw43455/inf/cyw43455.inf
 +++ b/drivers/wifi-cyw43455/inf/cyw43455.inf
 @@ -15,7 +15,7 @@ Signature   = "$WINDOWS NT$"
@@ -7,12 +7,12 @@ index 058b9b8..b7cd85d 100644
  ClassGUID   = {4d36e972-e325-11ce-bfc1-08002be10318}
  Provider    = %ProviderName%
 -DriverVer   = 11/30/2026,1.0.3.8
-+DriverVer   = 12/25/2026,1.0.3.9
++DriverVer   = 12/25/2026,1.0.3.10
  CatalogFile = cyw43455.cat
  PnpLockdown = 1
  
 diff --git a/drivers/wifi-cyw43455/inf/cyw43455null.inf b/drivers/wifi-cyw43455/inf/cyw43455null.inf
-index 21ec638..bf94f76 100644
+index 21ec638..1de11cc 100644
 --- a/drivers/wifi-cyw43455/inf/cyw43455null.inf
 +++ b/drivers/wifi-cyw43455/inf/cyw43455null.inf
 @@ -13,7 +13,7 @@ Signature   = "$WINDOWS NT$"
@@ -20,7 +20,7 @@ index 21ec638..bf94f76 100644
  ClassGUID   = {4d36e97d-e325-11ce-bfc1-08002be10318}
  Provider    = %ProviderName%
 -DriverVer   = 11/30/2026,1.0.3.8
-+DriverVer   = 12/25/2026,1.0.3.9
++DriverVer   = 12/25/2026,1.0.3.10
  CatalogFile = cyw43455null.cat
  PnpLockdown = 1
  
@@ -65,8 +65,24 @@ index 5774f38..d0d6aca 100644
      }
  
      Status = CywFilIovarSetInt(Adapter, "mpc", Adapter->Config.Mpc);
+diff --git a/drivers/wifi-cyw43455/src/config.c b/drivers/wifi-cyw43455/src/config.c
+index e19eae5..456dfc9 100644
+--- a/drivers/wifi-cyw43455/src/config.c
++++ b/drivers/wifi-cyw43455/src/config.c
+@@ -169,6 +169,11 @@ CywReadConfiguration(
+     /* Defaults first: a missing or unreadable key must not stop bring-up. */
+     RtlZeroMemory(Cfg, sizeof(*Cfg));
+     Cfg->CountryRev = -1;
++    /* This build: as Raspberry Pi OS is set up on this board. The registry
++     * value CountryCode replaces it. */
++    Cfg->CountryCode[0] = 'U';
++    Cfg->CountryCode[1] = 'S';
++    Cfg->CountryCode[2] = ANSI_NULL;
+     RtlCopyMemory(Cfg->FirmwareDirectory, CYW_FW_DEFAULT_DIR, sizeof(CYW_FW_DEFAULT_DIR));
+     Cfg->SdioRetries = 2;
+     Cfg->InterruptMode = 2;
 diff --git a/drivers/wifi-cyw43455/src/cyw43455.h b/drivers/wifi-cyw43455/src/cyw43455.h
-index ee0faef..90ed3ba 100644
+index ee0faef..64c4e87 100644
 --- a/drivers/wifi-cyw43455/src/cyw43455.h
 +++ b/drivers/wifi-cyw43455/src/cyw43455.h
 @@ -73,6 +73,7 @@ static __inline VOID   CywPutU32(VOID *P, ULONG V) { RtlCopyMemory(P, &V, sizeof
@@ -77,7 +93,7 @@ index ee0faef..90ed3ba 100644
  #define SBSDIO_FUNC1_CHIPCLKCSR         0x1000E
  #define SBSDIO_FUNC1_WATERMARK          0x10008
  #define SBSDIO_DEVICE_CTL               0x10009
-@@ -845,6 +846,13 @@ typedef struct _CYW_ADAPTER
+@@ -845,6 +846,15 @@ typedef struct _CYW_ADAPTER
      ULONG RxBadSeqCount;
      ULONG RxFailCount;
      ULONG RxFlushStuckCount;
@@ -86,13 +102,15 @@ index ee0faef..90ed3ba 100644
 +    ULONG LinkLostCount;
 +    LONG64 BeatTxOk;                /* CywHeartbeat, bus thread only */
 +    ULONGLONG BeatTxMs;
++    BOOLEAN StallOpen;
++    BOOLEAN StallKicked;
 +    ULONGLONG BeatSkipMs;
 +    ULONGLONG BeatLogMs;
      BOOLEAN TimerResSet;
      PUCHAR ControlBuffer;
      PUCHAR TxBuffer;
 diff --git a/drivers/wifi-cyw43455/src/fwil.c b/drivers/wifi-cyw43455/src/fwil.c
-index 170ebfb..65dbbbc 100644
+index 170ebfb..ab99693 100644
 --- a/drivers/wifi-cyw43455/src/fwil.c
 +++ b/drivers/wifi-cyw43455/src/fwil.c
 @@ -58,6 +58,34 @@ CywWriteSdpcmHeader(
@@ -173,7 +191,26 @@ index 170ebfb..65dbbbc 100644
      }
      KeReleaseMutex(&Adapter->F2Lock, FALSE);
      return Status;
-@@ -1615,6 +1652,23 @@ CywProcessEvent(
+@@ -1239,14 +1276,16 @@ CywConnect(
+ 
+     Status = CywFilIovarSetInt(Adapter, "mfp",
+                                Sae ? CYW_MFP_REQUIRED : CYW_MFP_NONE);
+-    if (!NT_SUCCESS(Status))
++    if (!NT_SUCCESS(Status) && Sae)
+     {
+         goto Exit;
+     }
+ 
+     Status = CywFilIovarSetInt(Adapter, "sup_wpa",
+                                FirmwareSupplicant ? 1 : 0);
+-    if (!NT_SUCCESS(Status))
++    /* Firmware built without a supplicant (7.45.265) has no such setting;
++     * Windows' own supplicant does not need it. */
++    if (!NT_SUCCESS(Status) && FirmwareSupplicant)
+     {
+         goto Exit;
+     }
+@@ -1615,6 +1654,23 @@ CywProcessEvent(
          Remaining = DataLen;
      }
  
@@ -197,10 +234,50 @@ index 170ebfb..65dbbbc 100644
      if (EventType == BRCMF_E_ESCAN_RESULT)
      {
          if (EventStatus == BRCMF_E_STATUS_PARTIAL)
-@@ -2057,6 +2111,70 @@ CywRxFail(
+@@ -2057,6 +2113,129 @@ CywRxFail(
      return STATUS_SUCCESS;
  }
  
++/* Writes a diagnostic value whose name carries a digit at Pos: a ring of 8. */
++static
++VOID
++CywDiagSlot(
++    _In_ PCWSTR Name,
++    _In_ ULONG Pos,
++    _In_ ULONG Slot,
++    _In_ ULONG Value)
++{
++    WCHAR Text[32];
++    ULONG i;
++
++    for (i = 0; i < RTL_NUMBER_OF(Text) - 1 && Name[i] != UNICODE_NULL; i++)
++        Text[i] = Name[i];
++    Text[i] = UNICODE_NULL;
++    Text[Pos] = (WCHAR)(L'0' + (Slot & 7));
++    CywDiagValue(Text, Value);
++}
++
++static
++VOID
++CywKickWorker(
++    _In_opt_ PVOID WorkItemContext,
++    _In_ NDIS_HANDLE NdisIoWorkItemHandle)
++{
++    PCYW_ADAPTER Adapter = (PCYW_ADAPTER)WorkItemContext;
++    ULONG Value = 0;
++    LONG Rssi = 0;
++
++    if (Adapter == NULL)
++        return;
++    if (NT_SUCCESS(CywQueryRssi(Adapter, &Rssi)))
++        CywDiagValue(L"DiagKickRssi", (ULONG)Rssi);
++    /* The link event that follows tells Windows. */
++    CywDiagValue(L"DiagKickStatus",
++                 (ULONG)CywFilCmdSet(Adapter, BRCMF_C_DISASSOC, &Value, sizeof(Value)));
++    CywDiagValue(L"DiagKickSec", (ULONG)(CywNowMs() / 1000));
++    CywCompleteWorkItem(Adapter, NdisIoWorkItemHandle);
++}
++
 +/* Bus thread, PASSIVE_LEVEL: clears a stuck transmitter or receiver and keeps
 + * live counters under Services\cyw43455 so a hang can be read afterwards. */
 +static
@@ -214,24 +291,43 @@ index 170ebfb..65dbbbc 100644
 +
 +    if (!Waiting || TxOk != Adapter->BeatTxOk)
 +    {
++        if (Adapter->StallOpen)
++        {
++            CywDiagSlot(L"DiagStall0Len", 9, Adapter->TxStallCount - 1,
++                        (ULONG)((Now - Adapter->BeatTxMs) / 1000));
++            Adapter->StallOpen = FALSE;
++            Adapter->StallKicked = FALSE;
++        }
 +        Adapter->BeatTxOk = TxOk;
 +        Adapter->BeatTxMs = Now;
 +    }
-+    else if (Now - Adapter->BeatTxMs > 3000)
++    else if (Now - Adapter->BeatTxMs > 3000 && !Adapter->StallOpen)
 +    {
-+        CywDiagValue(L"DiagStallState", ((ULONG)Adapter->TxSeq << 24) |
-+                     ((ULONG)Adapter->TxMax << 16) |
-+                     ((ULONG)Adapter->TxFlow << 8) |
-+                     (Adapter->RxSkip ? 1UL : 0UL) |
-+                     (Adapter->RxPending ? 2UL : 0UL));
-+        CywDiagValue(L"DiagStallSec", (ULONG)(Now / 1000));
++        Adapter->StallOpen = TRUE;
++        CywDiagSlot(L"DiagStall0Sec", 9, Adapter->TxStallCount, (ULONG)(Now / 1000));
++        CywDiagSlot(L"DiagStall0State", 9, Adapter->TxStallCount,
++                    ((ULONG)Adapter->TxSeq << 24) | ((ULONG)Adapter->TxMax << 16) |
++                    ((ULONG)Adapter->TxFlow << 8) |
++                    (Adapter->RxSkip ? 1UL : 0UL) | (Adapter->RxPending ? 2UL : 0UL) |
++                    (Adapter->ScanInProgress ? 4UL : 0UL) |
++                    (Adapter->Associated ? 8UL : 0UL));
 +        CywDiagValue(L"DiagStalls", ++Adapter->TxStallCount);
-+        KeWaitForSingleObject(&Adapter->F2Lock, Executive, KernelMode, FALSE, NULL);
-+        CywTxFail(Adapter);
-+        Adapter->TxFlow = 0;
-+        Adapter->TxMax = (UCHAR)(Adapter->TxSeq + 2);
-+        KeReleaseMutex(&Adapter->F2Lock, FALSE);
-+        Adapter->BeatTxMs = Now;
++        if (Adapter->TxFlow == 0)
++        {
++            /* The chip is not holding us back: our side of the FIFO is stuck. */
++            KeWaitForSingleObject(&Adapter->F2Lock, Executive, KernelMode, FALSE, NULL);
++            CywTxFail(Adapter);
++            Adapter->TxMax = (UCHAR)(Adapter->TxSeq + 2);
++            KeReleaseMutex(&Adapter->F2Lock, FALSE);
++        }
++    }
++    else if (Now - Adapter->BeatTxMs > 12000 && !Adapter->StallKicked &&
++             Adapter->Associated)
++    {
++        /* The chip has refused data for 12 s: drop the link so that Windows
++         * joins again at once instead of waiting on a dead connection. */
++        Adapter->StallKicked = TRUE;
++        CywQueueWorkItem(Adapter, CywKickWorker, Adapter);
 +    }
 +
 +    if (!Adapter->RxSkip)
@@ -268,7 +364,7 @@ index 170ebfb..65dbbbc 100644
  /* Single owner of all F2 FIFO traffic: pumps the deferred TX queue, receives
   * frames, and dispatches control responses, firmware events and RX data.
   * Woken by the card interrupt, by TX submission, or to exit. */
-@@ -2098,6 +2216,7 @@ CywBusThread(
+@@ -2098,6 +2277,7 @@ CywBusThread(
              (InterlockedExchange(&Adapter->CardInterruptPending, 0) != 0);
          HadF1Interrupt =
              (InterlockedExchange(&Adapter->F1InterruptPending, 0) != 0);
