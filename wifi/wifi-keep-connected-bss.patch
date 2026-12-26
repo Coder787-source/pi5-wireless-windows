@@ -24,11 +24,156 @@ index 21ec638..bf94f76 100644
  CatalogFile = cyw43455null.cat
  PnpLockdown = 1
  
+diff --git a/drivers/wifi-cyw43455/src/chip.c b/drivers/wifi-cyw43455/src/chip.c
+index 5774f38..d0d6aca 100644
+--- a/drivers/wifi-cyw43455/src/chip.c
++++ b/drivers/wifi-cyw43455/src/chip.c
+@@ -2036,30 +2036,16 @@ CywChipPreinit(
+     }
+ 
+     {
+-        ULONG GlomVal = 0xFFFFFFFF;
+-
+         Status = CywFilIovarSetInt(Adapter, "ampdu_rx", 1);
+         if (!NT_SUCCESS(Status))
+             CYW_ERR("optional ampdu_rx setup failed 0x%08lx", (ULONG)Status);
+ 
+-        /* brcmf_sdio_bus_preinit: core rev < 12 -> no txglom, else txglomalign */
+-        if (Adapter->SdioCoreRev != 0 && Adapter->SdioCoreRev < 12)
+-        {
+-            (VOID)CywFilIovarSetInt(Adapter, "bus:txglom", 0);
+-        }
+-        else
+-        {
+-            Status = CywFilIovarSetInt(Adapter, "bus:txglom", 1);
+-            if (!NT_SUCCESS(Status))
+-                CYW_ERR("optional txglom setup failed 0x%08lx", (ULONG)Status);
+-            else if (NT_SUCCESS(CywFilIovarGet(Adapter, "bus:txglom", &GlomVal, sizeof(GlomVal))) &&
+-                     GlomVal == 1)
+-            {
+-                Status = CywFilIovarSetInt(Adapter, "bus:txglomalign", 4);
+-                if (!NT_SUCCESS(Status))
+-                    CYW_ERR("optional txglom alignment failed 0x%08lx", (ULONG)Status);
+-            }
+-        }
++        /* One frame per transfer from the chip. Superframes were never
++         * exercised at 5 GHz rates, F2 byte mode gains nothing from them, and
++         * a failed one loses every frame it carries. */
++        Status = CywFilIovarSetInt(Adapter, "bus:txglom", 0);
++        if (!NT_SUCCESS(Status))
++            CYW_ERR("optional txglom setup failed 0x%08lx", (ULONG)Status);
+     }
+ 
+     Status = CywFilIovarSetInt(Adapter, "mpc", Adapter->Config.Mpc);
+diff --git a/drivers/wifi-cyw43455/src/cyw43455.h b/drivers/wifi-cyw43455/src/cyw43455.h
+index ee0faef..90ed3ba 100644
+--- a/drivers/wifi-cyw43455/src/cyw43455.h
++++ b/drivers/wifi-cyw43455/src/cyw43455.h
+@@ -73,6 +73,7 @@ static __inline VOID   CywPutU32(VOID *P, ULONG V) { RtlCopyMemory(P, &V, sizeof
+ #define SBSDIO_FUNC1_SBADDRHIGH         0x1000C
+ #define SBSDIO_FUNC1_FRAMECTRL          0x1000D
+ #define SFC_RF_TERM                     0x02
++#define SFC_WF_TERM                     0x01
+ #define SBSDIO_FUNC1_CHIPCLKCSR         0x1000E
+ #define SBSDIO_FUNC1_WATERMARK          0x10008
+ #define SBSDIO_DEVICE_CTL               0x10009
+@@ -845,6 +846,13 @@ typedef struct _CYW_ADAPTER
+     ULONG RxBadSeqCount;
+     ULONG RxFailCount;
+     ULONG RxFlushStuckCount;
++    ULONG TxStallCount;             /* transmit stalls cleared by CywHeartbeat */
++    ULONG RxSkipClearCount;
++    ULONG LinkLostCount;
++    LONG64 BeatTxOk;                /* CywHeartbeat, bus thread only */
++    ULONGLONG BeatTxMs;
++    ULONGLONG BeatSkipMs;
++    ULONGLONG BeatLogMs;
+     BOOLEAN TimerResSet;
+     PUCHAR ControlBuffer;
+     PUCHAR TxBuffer;
 diff --git a/drivers/wifi-cyw43455/src/fwil.c b/drivers/wifi-cyw43455/src/fwil.c
-index 170ebfb..145984f 100644
+index 170ebfb..65dbbbc 100644
 --- a/drivers/wifi-cyw43455/src/fwil.c
 +++ b/drivers/wifi-cyw43455/src/fwil.c
-@@ -1615,6 +1615,17 @@ CywProcessEvent(
+@@ -58,6 +58,34 @@ CywWriteSdpcmHeader(
+     Sw[3] = (UCHAR)HdrLen;
+ }
+ 
++/* brcmf_sdio_txfail (ISC): a failed write leaves part of a frame in the F2
++ * FIFO; without this every later frame would be appended to it and lost.
++ * Called with F2Lock held. */
++static
++VOID
++CywTxFail(
++    _In_ PCYW_ADAPTER Adapter)
++{
++    ULONG i;
++    UCHAR Hi, Lo;
++
++    (VOID)CywSdioWriteByte(Adapter, CYW_SDIO_FUNC_BUS,
++                           SDIO_CCCR_IOABORT, CYW_SDIO_FUNC_RADIO);
++    if (!NT_SUCCESS(CywSdioWriteByte(Adapter, CYW_SDIO_FUNC_BACKPLANE,
++                                     SBSDIO_FUNC1_FRAMECTRL, SFC_WF_TERM)))
++        return;
++    for (i = 0; i < 3; i++)
++    {
++        if (!NT_SUCCESS(CywSdioReadByte(Adapter, CYW_SDIO_FUNC_BACKPLANE,
++                                        SBSDIO_FUNC1_WFRAMEBCHI, &Hi)) ||
++            !NT_SUCCESS(CywSdioReadByte(Adapter, CYW_SDIO_FUNC_BACKPLANE,
++                                        SBSDIO_FUNC1_WFRAMEBCLO, &Lo)))
++            return;
++        if (Hi == 0 && Lo == 0)
++            break;
++    }
++}
++
+ static
+ NTSTATUS
+ CywSdpcmSendCtl(
+@@ -95,6 +123,10 @@ CywSdpcmSendCtl(
+     {
+         Adapter->TxSeq++;
+     }
++    else
++    {
++        CywTxFail(Adapter);
++    }
+     KeReleaseMutex(&Adapter->F2Lock, FALSE);
+     return Status;
+ }
+@@ -107,10 +139,13 @@ CywUpdateCredits(
+ {
+     UCHAR Max = Frame[9];
+ 
+-    if ((UCHAR)(Max - Adapter->TxSeq) <= 0x40)
++    /* brcmf_sdio_hdparse: an implausible window becomes a small one, so
++     * transmission can never stay blocked on a stale maximum. */
++    if ((UCHAR)(Max - Adapter->TxSeq) > 0x40)
+     {
+-        Adapter->TxMax = Max;
++        Max = (UCHAR)(Adapter->TxSeq + 2);
+     }
++    Adapter->TxMax = Max;
+     Adapter->TxFlow = Frame[8];
+ }
+ 
+@@ -172,6 +207,7 @@ CywSdpcmSendData(
+     else
+     {
+         InterlockedIncrement64(&Adapter->TxErrCount);
++        CywTxFail(Adapter);
+     }
+     KeReleaseMutex(&Adapter->F2Lock, FALSE);
+     return Status;
+@@ -239,6 +275,7 @@ CywSdpcmSendNb(
+     else
+     {
+         InterlockedIncrement64(&Adapter->TxErrCount);
++        CywTxFail(Adapter);
+     }
+     KeReleaseMutex(&Adapter->F2Lock, FALSE);
+     return Status;
+@@ -1615,6 +1652,23 @@ CywProcessEvent(
          Remaining = DataLen;
      }
  
@@ -38,14 +183,99 @@ index 170ebfb..145984f 100644
 +         !(RtlUshortByteSwap(Msg->Flags) & BRCMF_EVENT_MSG_LINK)))
 +    {
 +        /* event type, status and 802.11 reason of the last link loss */
-+        CywDiagValue(L"DiagLinkLost", (EventType << 24) |
-+                     ((EventStatus & 0xFF) << 16) |
++        WCHAR Name[] = L"DiagLost0";
++        WCHAR When[] = L"DiagLost0Sec";
++        WCHAR Slot = (WCHAR)(L'0' + (Adapter->LinkLostCount++ & 7));
++
++        Name[8] = Slot;
++        When[8] = Slot;
++        CywDiagValue(Name, (EventType << 24) | ((EventStatus & 0xFF) << 16) |
 +                     (RtlUlongByteSwap(Msg->Reason) & 0xFFFF));
++        CywDiagValue(When, (ULONG)(CywNowMs() / 1000));
 +    }
 +
      if (EventType == BRCMF_E_ESCAN_RESULT)
      {
          if (EventStatus == BRCMF_E_STATUS_PARTIAL)
+@@ -2057,6 +2111,70 @@ CywRxFail(
+     return STATUS_SUCCESS;
+ }
+ 
++/* Bus thread, PASSIVE_LEVEL: clears a stuck transmitter or receiver and keeps
++ * live counters under Services\cyw43455 so a hang can be read afterwards. */
++static
++VOID
++CywHeartbeat(
++    _In_ PCYW_ADAPTER Adapter)
++{
++    ULONGLONG Now = CywNowMs();
++    LONG64 TxOk = InterlockedCompareExchange64(&Adapter->TxOkCount, 0, 0);
++    BOOLEAN Waiting = !IsListEmpty(&Adapter->TxQueue);
++
++    if (!Waiting || TxOk != Adapter->BeatTxOk)
++    {
++        Adapter->BeatTxOk = TxOk;
++        Adapter->BeatTxMs = Now;
++    }
++    else if (Now - Adapter->BeatTxMs > 3000)
++    {
++        CywDiagValue(L"DiagStallState", ((ULONG)Adapter->TxSeq << 24) |
++                     ((ULONG)Adapter->TxMax << 16) |
++                     ((ULONG)Adapter->TxFlow << 8) |
++                     (Adapter->RxSkip ? 1UL : 0UL) |
++                     (Adapter->RxPending ? 2UL : 0UL));
++        CywDiagValue(L"DiagStallSec", (ULONG)(Now / 1000));
++        CywDiagValue(L"DiagStalls", ++Adapter->TxStallCount);
++        KeWaitForSingleObject(&Adapter->F2Lock, Executive, KernelMode, FALSE, NULL);
++        CywTxFail(Adapter);
++        Adapter->TxFlow = 0;
++        Adapter->TxMax = (UCHAR)(Adapter->TxSeq + 2);
++        KeReleaseMutex(&Adapter->F2Lock, FALSE);
++        Adapter->BeatTxMs = Now;
++    }
++
++    if (!Adapter->RxSkip)
++    {
++        Adapter->BeatSkipMs = Now;
++    }
++    else if (Now - Adapter->BeatSkipMs > 2000)
++    {
++        Adapter->RxSkip = FALSE;
++        Adapter->RxPending = TRUE;
++        CywDiagValue(L"DiagRxSkips", ++Adapter->RxSkipClearCount);
++    }
++
++    if (Now - Adapter->BeatLogMs > 10000)
++    {
++        Adapter->BeatLogMs = Now;
++        CywDiagValue(L"DiagLiveSec", (ULONG)(Now / 1000));
++        CywDiagValue(L"DiagLiveTxOk", (ULONG)TxOk);
++        CywDiagValue(L"DiagLiveTxErr", (ULONG)Adapter->TxErrCount);
++        CywDiagValue(L"DiagLiveRxOk", (ULONG)Adapter->RxOkCount);
++        CywDiagValue(L"DiagLiveRxFail", Adapter->RxFailCount);
++        CywDiagValue(L"DiagLiveRxBadHdr", Adapter->RxBadHdrCount);
++        CywDiagValue(L"DiagLiveRxBadSeq", Adapter->RxBadSeqCount);
++        CywDiagValue(L"DiagLiveSdioErr", Adapter->SdioErrorCount);
++        CywDiagValue(L"DiagLiveSdioLast", (ULONG)Adapter->LastSdioStatus);
++        CywDiagValue(L"DiagLiveSdioInfo", Adapter->LastSdioInfo);
++        CywDiagValue(L"DiagLiveTxState", ((ULONG)Adapter->TxSeq << 24) |
++                     ((ULONG)Adapter->TxMax << 16) |
++                     ((ULONG)Adapter->TxFlow << 8) |
++                     (Waiting ? 4UL : 0UL) | (Adapter->Associated ? 8UL : 0UL));
++    }
++}
++
+ /* Single owner of all F2 FIFO traffic: pumps the deferred TX queue, receives
+  * frames, and dispatches control responses, firmware events and RX data.
+  * Woken by the card interrupt, by TX submission, or to exit. */
+@@ -2098,6 +2216,7 @@ CywBusThread(
+             (InterlockedExchange(&Adapter->CardInterruptPending, 0) != 0);
+         HadF1Interrupt =
+             (InterlockedExchange(&Adapter->F1InterruptPending, 0) != 0);
++        CywHeartbeat(Adapter);
+         PassStatus = CywReadChipInterrupt(Adapter);
+         if (!NT_SUCCESS(PassStatus))
+             goto PassDone;
 diff --git a/drivers/wifi-cyw43455/src/oid.c b/drivers/wifi-cyw43455/src/oid.c
 index 47f426d..f7fe64e 100644
 --- a/drivers/wifi-cyw43455/src/oid.c
