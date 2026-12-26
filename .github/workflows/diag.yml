@@ -19,8 +19,8 @@ jobs:
           $ErrorActionPreference = 'Stop'
           $v = '10.0.26100.0'; $k = "${env:ProgramFiles(x86)}\Windows Kits\10"
           $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.ARM64 -property installationPath
-          $cl = 'cl /nologo /TC /W4 /kernel /Zi /O2 /GS /guard:cf- /external:anglebrackets /external:W0 /D_ARM64_ /DARM64 /DWINNT=1 /D_ARM64_WINAPI_PARTITION_DESKTOP_SDK_AVAILABLE=1 /DNTDDI_VERSION=0x0A000008 /D_WIN32_WINNT=0x0A00 /I"' + $k + '\Include\' + $v + '\km" /I"' + $k + '\Include\' + $v + '\shared" /c pi5peek.c'
-          $ln = 'link /nologo /DRIVER /SUBSYSTEM:NATIVE,10.00 /ENTRY:GsDriverEntry /MACHINE:ARM64 /INCREMENTAL:NO /OUT:pi5peek.sys pi5peek.obj /LIBPATH:"' + $k + '\Lib\' + $v + '\km\arm64" ntoskrnl.lib hal.lib ntstrsafe.lib BufferOverflowFastFailK.lib'
+          $cl = 'cl /nologo /TC /W4 /kernel /Zi /O2 /GS /guard:cf- /external:anglebrackets /external:W0 /D_ARM64_ /DARM64 /DWINNT=1 /D_ARM64_WINAPI_PARTITION_DESKTOP_SDK_AVAILABLE=1 /DNTDDI_VERSION=0x0A000008 /D_WIN32_WINNT=0x0A00 /I"' + $k + '\Include\' + $v + '\km\crt" /I"' + $k + '\Include\' + $v + '\km" /I"' + $k + '\Include\' + $v + '\shared" /c pi5peek.c'
+          $ln = 'link /nologo /DRIVER /SUBSYSTEM:NATIVE,10.00 /ENTRY:GsDriverEntry /MACHINE:ARM64 /INCREMENTAL:NO /OUT:pi5peek.sys pi5peek.obj /LIBPATH:"' + $k + '\Lib\' + $v + '\km\arm64" ntoskrnl.lib hal.lib ntstrsafe.lib BufferOverflowFastFailK.lib libcntpr.lib'
           Set-Location diag
           cmd /d /s /c "call `"$vs\VC\Auxiliary\Build\vcvarsall.bat`" amd64_arm64 $v >nul && $cl && $ln"
           if ($LASTEXITCODE) { throw 'build failed' }
