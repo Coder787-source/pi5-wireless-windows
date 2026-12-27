@@ -66,7 +66,7 @@ index 5774f38..d0d6aca 100644
  
      Status = CywFilIovarSetInt(Adapter, "mpc", Adapter->Config.Mpc);
 diff --git a/drivers/wifi-cyw43455/src/config.c b/drivers/wifi-cyw43455/src/config.c
-index e19eae5..456dfc9 100644
+index e19eae5..1c40b95 100644
 --- a/drivers/wifi-cyw43455/src/config.c
 +++ b/drivers/wifi-cyw43455/src/config.c
 @@ -169,6 +169,11 @@ CywReadConfiguration(
@@ -81,10 +81,58 @@ index e19eae5..456dfc9 100644
      RtlCopyMemory(Cfg->FirmwareDirectory, CYW_FW_DEFAULT_DIR, sizeof(CYW_FW_DEFAULT_DIR));
      Cfg->SdioRetries = 2;
      Cfg->InterruptMode = 2;
+@@ -180,6 +185,7 @@ CywReadConfiguration(
+     Cfg->PowerSave = 0;
+     Cfg->Mpc = 0;
+     Cfg->DiagEnable = 1;
++    Cfg->PhyVht = 1;
+ 
+     if (KeGetCurrentIrql() != PASSIVE_LEVEL)
+         return;
+@@ -250,6 +256,21 @@ CywReadConfiguration(
+     Cfg->PowerSave = CywReadUlong(Config, L"PowerSave", 0, 0, 2);
+     Cfg->Mpc = CywReadUlong(Config, L"Mpc", 0, 0, 1);
+     Cfg->DiagEnable = CywReadUlong(Config, L"DiagEnable", 1, 0, 1);
++    Cfg->PhyVht = CywReadUlong(Config, L"PhyVht", 1, 0, 1);
++
++    /* Stop Windows powering the adapter off to save energy (this board runs
++     * from the mains). NDIS reads the value at start, so it counts from the
++     * next boot. */
++    if (CywReadUlong(Config, L"PnPCapabilities", 0, 0, MAXULONG) != 0x18)
++    {
++        NDIS_STRING Name = NDIS_STRING_CONST("PnPCapabilities");
++        NDIS_CONFIGURATION_PARAMETER Value;
++
++        RtlZeroMemory(&Value, sizeof(Value));
++        Value.ParameterType = NdisParameterInteger;
++        Value.ParameterData.IntegerData = 0x18;
++        NdisWriteConfiguration(&Status, Config, &Name, &Value);
++    }
+ 
+     NdisCloseConfiguration(Config);
+ 
 diff --git a/drivers/wifi-cyw43455/src/cyw43455.c b/drivers/wifi-cyw43455/src/cyw43455.c
-index 2429aaa..5bd3927 100644
+index 2429aaa..cafa6c8 100644
 --- a/drivers/wifi-cyw43455/src/cyw43455.c
 +++ b/drivers/wifi-cyw43455/src/cyw43455.c
+@@ -80,7 +80,7 @@ CywSetNative80211Attributes(
+     A->Phy.Header.Type = NDIS_OBJECT_TYPE_DEFAULT;
+     A->Phy.Header.Revision = DOT11_PHY_ATTRIBUTES_REVISION_1;
+     A->Phy.Header.Size = sizeof(DOT11_PHY_ATTRIBUTES);
+-    A->Phy.PhyType = dot11_phy_type_ht;       /* same single PHY as oid.c */
++    A->Phy.PhyType = CYW_PHY_TYPE(Adapter);   /* same single PHY as oid.c */
+     A->Phy.bHardwarePhyState = TRUE;
+     A->Phy.bSoftwarePhyState = TRUE;
+     A->Phy.bCFPollable = FALSE;
+@@ -477,7 +477,7 @@ CywMiniportInitializeEx(
+     CywReadConfiguration(Adapter);
+     CywDiagStage(Adapter, CYW_DIAG_DRIVER_ENTRY, STATUS_SUCCESS);
+     NdisAllocateSpinLock(&Adapter->Lock);
+-    Adapter->CurrentPhyType = dot11_phy_type_ht;
++    Adapter->CurrentPhyType = CYW_PHY_TYPE(Adapter);
+     Adapter->CurrentOperationMode = DOT11_OPERATION_MODE_EXTENSIBLE_STATION;
+     Adapter->AuthAlgorithm = DOT11_AUTH_ALGO_80211_OPEN;
+     Adapter->RadioOn = TRUE;
 @@ -714,6 +714,7 @@ CywMiniportPauseEx(
  
      KeSetEvent(&Adapter->BusEvent, IO_NETWORK_INCREMENT, FALSE);
@@ -94,7 +142,7 @@ index 2429aaa..5bd3927 100644
      KeWaitForSingleObject(&Adapter->RxDrainEvent, Executive, KernelMode, FALSE, NULL);
      return NDIS_STATUS_SUCCESS;
 diff --git a/drivers/wifi-cyw43455/src/cyw43455.h b/drivers/wifi-cyw43455/src/cyw43455.h
-index ee0faef..fad19f7 100644
+index ee0faef..bb1977c 100644
 --- a/drivers/wifi-cyw43455/src/cyw43455.h
 +++ b/drivers/wifi-cyw43455/src/cyw43455.h
 @@ -73,6 +73,7 @@ static __inline VOID   CywPutU32(VOID *P, ULONG V) { RtlCopyMemory(P, &V, sizeof
@@ -105,7 +153,25 @@ index ee0faef..fad19f7 100644
  #define SBSDIO_FUNC1_CHIPCLKCSR         0x1000E
  #define SBSDIO_FUNC1_WATERMARK          0x10008
  #define SBSDIO_DEVICE_CTL               0x10009
-@@ -779,6 +780,11 @@ typedef struct _CYW_ADAPTER
+@@ -728,6 +729,9 @@ typedef struct _CYW_CHIP_DESC
+ } CYW_CHIP_DESC, *PCYW_CHIP_DESC;
+ 
+ /* Registry configuration (Ndi\params / driver key), read once at init */
++/* The chip is an 802.11ac part; the registry value PhyVht=0 goes back to 802.11n. */
++#define CYW_PHY_TYPE(a) ((a)->Config.PhyVht ? (DOT11_PHY_TYPE)8 /* vht */ : dot11_phy_type_ht)
++
+ typedef struct _CYW_CONFIG
+ {
+     CHAR CountryCode[4];            /* "" = keep NVRAM/firmware default      */
+@@ -735,6 +739,7 @@ typedef struct _CYW_CONFIG
+     BOOLEAN HaveMacOverride;
+     UCHAR MacOverride[6];           /* MacAddress (permanent, via NVRAM)     */
+     BOOLEAN HaveNetworkAddress;
++    ULONG PhyVht;                   /* 1 = report the PHY as 802.11ac       */
+     UCHAR NetworkAddress[6];        /* NetworkAddress (current, cur_etheraddr) */
+     WCHAR FirmwareDirectory[CYW_FW_PATH_CHARS];
+     WCHAR FirmwareBase[64];         /* override chip table basename          */
+@@ -779,6 +784,11 @@ typedef struct _CYW_ADAPTER
      ULONG BusClockKHz;
      ULONG HostBlockLength;
      ULONG F2BlockSize;
@@ -117,7 +183,7 @@ index ee0faef..fad19f7 100644
      ULONG SdioErrorCount;
      NTSTATUS LastSdioStatus;
      ULONG LastSdioInfo;
-@@ -845,6 +851,17 @@ typedef struct _CYW_ADAPTER
+@@ -845,6 +855,17 @@ typedef struct _CYW_ADAPTER
      ULONG RxBadSeqCount;
      ULONG RxFailCount;
      ULONG RxFlushStuckCount;
@@ -135,7 +201,7 @@ index ee0faef..fad19f7 100644
      BOOLEAN TimerResSet;
      PUCHAR ControlBuffer;
      PUCHAR TxBuffer;
-@@ -918,6 +935,9 @@ typedef struct _CYW_ADAPTER
+@@ -918,6 +939,9 @@ typedef struct _CYW_ADAPTER
       * OIDs, nwifi must be able to send keys while the connection runs); the
       * connection itself is tracked here and finished by indications. */
      BOOLEAN ConnectPending;
@@ -145,7 +211,7 @@ index ee0faef..fad19f7 100644
      BOOLEAN ConnStartIndicated;
      BOOLEAN AssocStartIndicated;
      UCHAR AssocBssid[CYW_ADDRESS_LENGTH];
-@@ -964,6 +984,7 @@ DRIVER_INITIALIZE DriverEntry;
+@@ -964,6 +988,7 @@ DRIVER_INITIALIZE DriverEntry;
  
  MINIPORT_INITIALIZE              CywMiniportInitializeEx;
  MINIPORT_HALT                    CywMiniportHaltEx;
@@ -153,7 +219,7 @@ index ee0faef..fad19f7 100644
  MINIPORT_PAUSE                   CywMiniportPauseEx;
  MINIPORT_RESTART                 CywMiniportRestartEx;
  MINIPORT_SHUTDOWN                CywMiniportShutdownEx;
-@@ -1040,7 +1061,7 @@ VOID CywIndicateAssocStart(_In_ PCYW_ADAPTER Adapter);
+@@ -1040,7 +1065,7 @@ VOID CywIndicateAssocStart(_In_ PCYW_ADAPTER Adapter);
  VOID CywIndicateAssocComplete(_In_ PCYW_ADAPTER Adapter, _In_ DOT11_ASSOC_STATUS Status);
  VOID CywIndicateConnectComplete(_In_ PCYW_ADAPTER Adapter, _In_ DOT11_ASSOC_STATUS Status);
  VOID CywIndicateLinkState(_In_ PCYW_ADAPTER Adapter, _In_ BOOLEAN Connected, _In_ ULONG64 SpeedBps);
@@ -162,7 +228,7 @@ index ee0faef..fad19f7 100644
  VOID CywIndicateLinkQuality(_In_ PCYW_ADAPTER Adapter);
  VOID CywCompletePendingConnect(_In_ PCYW_ADAPTER Adapter, _In_ NDIS_STATUS Status);
  VOID CywAbortPendingOids(_In_ PCYW_ADAPTER Adapter, _In_ NDIS_STATUS Status);
-@@ -1106,6 +1127,8 @@ VOID CywDiagDriverEntry(_In_ PUNICODE_STRING RegistryPath, _In_ NTSTATUS Status)
+@@ -1106,6 +1131,8 @@ VOID CywDiagDriverEntry(_In_ PUNICODE_STRING RegistryPath, _In_ NTSTATUS Status)
  VOID CywDiagInitCalled(VOID);
  VOID CywDiagOid(_In_ ULONG Oid, _In_ ULONG Kind, _In_ NDIS_STATUS Status);
  VOID CywDiagValue(_In_ PCWSTR Name, _In_ ULONG Value);
@@ -595,7 +661,7 @@ index 170ebfb..070b8d8 100644
          if (!NT_SUCCESS(PassStatus))
              goto PassDone;
 diff --git a/drivers/wifi-cyw43455/src/oid.c b/drivers/wifi-cyw43455/src/oid.c
-index 47f426d..52cb43a 100644
+index 47f426d..39d660d 100644
 --- a/drivers/wifi-cyw43455/src/oid.c
 +++ b/drivers/wifi-cyw43455/src/oid.c
 @@ -236,6 +236,14 @@ CywBuildBssList(
@@ -670,7 +736,24 @@ index 47f426d..52cb43a 100644
      CywDiagValue(L"DiagConnStage", 4);
      CywDiagValue(L"DiagConnResult", (ULONG)AssocStatus);
      return TRUE;
-@@ -1211,6 +1256,7 @@ CywOidConnectRequest(
+@@ -853,6 +898,16 @@ CywLinkUpWorker(
+         NdisReleaseSpinLock(&Adapter->Lock);
+         if (LinkUp)
+         {
++            /* What the radio actually negotiated, for reading back later. */
++            ULONG Chanspec = 0;
++            LONG Rssi = 0;
++
++            if (NT_SUCCESS(CywFilIovarGet(Adapter, "chanspec", &Chanspec, sizeof(Chanspec))))
++                CywDiagValue(L"DiagChanspec", Chanspec);
++            if (NT_SUCCESS(CywQueryRssi(Adapter, &Rssi)))
++                CywDiagValue(L"DiagRssi", (ULONG)Rssi);
++            CywDiagValue(L"DiagRate", Rate);
++
+             if (!CywFinishConnect(Adapter, DOT11_ASSOC_STATUS_SUCCESS, SpeedBps))
+                 CywIndicateLinkState(Adapter, TRUE, SpeedBps);
+             CywIndicateLinkQuality(Adapter);
+@@ -1211,6 +1266,7 @@ CywOidConnectRequest(
      _In_ PCYW_ADAPTER Adapter,
      _In_ PNDIS_OID_REQUEST Request)
  {
@@ -678,7 +761,7 @@ index 47f426d..52cb43a 100644
      ULONG Sequence;
  
      InterlockedIncrement(&Adapter->ConnectRequests);
-@@ -1233,6 +1279,9 @@ CywOidConnectRequest(
+@@ -1233,6 +1289,9 @@ CywOidConnectRequest(
          return NDIS_STATUS_DOT11_MEDIA_IN_USE;
      }
      Adapter->ConnectPending = TRUE;
@@ -688,7 +771,7 @@ index 47f426d..52cb43a 100644
      Adapter->ConnStartIndicated = FALSE;
      Adapter->AssocStartIndicated = FALSE;
      Adapter->Associated = FALSE;
-@@ -1243,6 +1292,8 @@ CywOidConnectRequest(
+@@ -1243,6 +1302,8 @@ CywOidConnectRequest(
      Adapter->PortAuthorized = FALSE;
      Sequence = ++Adapter->ConnectSeq;
      NdisReleaseSpinLock(&Adapter->Lock);
@@ -697,7 +780,16 @@ index 47f426d..52cb43a 100644
  
      Request->DATA.SET_INFORMATION.BytesRead =
          Request->DATA.SET_INFORMATION.InformationBufferLength;
-@@ -1848,7 +1899,7 @@ CywOidSet(
+@@ -1437,7 +1498,7 @@ CywOidQuery(
+             List.Header.Size = sizeof(DOT11_PHY_TYPE_LIST);
+             List.uNumOfEntries = 1;
+             List.uTotalNumOfEntries = 1;
+-            List.dot11PhyType[0] = dot11_phy_type_ht;
++            List.dot11PhyType[0] = CYW_PHY_TYPE(Adapter);
+             return CywOidQueryBuffer(Request, &List, sizeof(List));
+         }
+         case OID_DOT11_CURRENT_PACKET_FILTER:
+@@ -1848,7 +1909,7 @@ CywOidSet(
                      }
                      if (WasUp)
                      {
@@ -706,7 +798,7 @@ index 47f426d..52cb43a 100644
                          CywIndicateLinkState(Adapter, FALSE, 0);
                      }
                  }
-@@ -2136,7 +2187,7 @@ CywOidSet(
+@@ -2136,7 +2197,7 @@ CywOidSet(
              Status = CywDisconnect(Adapter);
              if (WasUp)
              {
@@ -715,7 +807,7 @@ index 47f426d..52cb43a 100644
              }
              CywIndicateLinkState(Adapter, FALSE, 0);
              Request->DATA.SET_INFORMATION.BytesRead = Length;
-@@ -2195,7 +2246,7 @@ CywOidSet(
+@@ -2195,7 +2256,7 @@ CywOidSet(
              ResetStatus = CywDisconnect(Adapter);
              if (WasUp)
              {
