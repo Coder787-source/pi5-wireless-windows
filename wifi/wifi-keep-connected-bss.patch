@@ -94,7 +94,7 @@ index 2429aaa..5bd3927 100644
      KeWaitForSingleObject(&Adapter->RxDrainEvent, Executive, KernelMode, FALSE, NULL);
      return NDIS_STATUS_SUCCESS;
 diff --git a/drivers/wifi-cyw43455/src/cyw43455.h b/drivers/wifi-cyw43455/src/cyw43455.h
-index ee0faef..3494347 100644
+index ee0faef..fad19f7 100644
 --- a/drivers/wifi-cyw43455/src/cyw43455.h
 +++ b/drivers/wifi-cyw43455/src/cyw43455.h
 @@ -73,6 +73,7 @@ static __inline VOID   CywPutU32(VOID *P, ULONG V) { RtlCopyMemory(P, &V, sizeof
@@ -105,7 +105,19 @@ index ee0faef..3494347 100644
  #define SBSDIO_FUNC1_CHIPCLKCSR         0x1000E
  #define SBSDIO_FUNC1_WATERMARK          0x10008
  #define SBSDIO_DEVICE_CTL               0x10009
-@@ -845,6 +846,17 @@ typedef struct _CYW_ADAPTER
+@@ -779,6 +780,11 @@ typedef struct _CYW_ADAPTER
+     ULONG BusClockKHz;
+     ULONG HostBlockLength;
+     ULONG F2BlockSize;
++    BOOLEAN F2BlockMode;            /* F2 in CMD53 block mode from the FN_1 PDO */
++    BOOLEAN F2BlockProven;
++    ULONG F2BlockGood;              /* data frames received in this mode        */
++    volatile LONG CmdCount;         /* CMD53s and the time spent in them        */
++    volatile LONG64 CmdTicks;
+     ULONG SdioErrorCount;
+     NTSTATUS LastSdioStatus;
+     ULONG LastSdioInfo;
+@@ -845,6 +851,17 @@ typedef struct _CYW_ADAPTER
      ULONG RxBadSeqCount;
      ULONG RxFailCount;
      ULONG RxFlushStuckCount;
@@ -123,7 +135,7 @@ index ee0faef..3494347 100644
      BOOLEAN TimerResSet;
      PUCHAR ControlBuffer;
      PUCHAR TxBuffer;
-@@ -918,6 +930,9 @@ typedef struct _CYW_ADAPTER
+@@ -918,6 +935,9 @@ typedef struct _CYW_ADAPTER
       * OIDs, nwifi must be able to send keys while the connection runs); the
       * connection itself is tracked here and finished by indications. */
      BOOLEAN ConnectPending;
@@ -133,7 +145,7 @@ index ee0faef..3494347 100644
      BOOLEAN ConnStartIndicated;
      BOOLEAN AssocStartIndicated;
      UCHAR AssocBssid[CYW_ADDRESS_LENGTH];
-@@ -964,6 +979,7 @@ DRIVER_INITIALIZE DriverEntry;
+@@ -964,6 +984,7 @@ DRIVER_INITIALIZE DriverEntry;
  
  MINIPORT_INITIALIZE              CywMiniportInitializeEx;
  MINIPORT_HALT                    CywMiniportHaltEx;
@@ -141,7 +153,7 @@ index ee0faef..3494347 100644
  MINIPORT_PAUSE                   CywMiniportPauseEx;
  MINIPORT_RESTART                 CywMiniportRestartEx;
  MINIPORT_SHUTDOWN                CywMiniportShutdownEx;
-@@ -1040,7 +1056,7 @@ VOID CywIndicateAssocStart(_In_ PCYW_ADAPTER Adapter);
+@@ -1040,7 +1061,7 @@ VOID CywIndicateAssocStart(_In_ PCYW_ADAPTER Adapter);
  VOID CywIndicateAssocComplete(_In_ PCYW_ADAPTER Adapter, _In_ DOT11_ASSOC_STATUS Status);
  VOID CywIndicateConnectComplete(_In_ PCYW_ADAPTER Adapter, _In_ DOT11_ASSOC_STATUS Status);
  VOID CywIndicateLinkState(_In_ PCYW_ADAPTER Adapter, _In_ BOOLEAN Connected, _In_ ULONG64 SpeedBps);
@@ -150,11 +162,78 @@ index ee0faef..3494347 100644
  VOID CywIndicateLinkQuality(_In_ PCYW_ADAPTER Adapter);
  VOID CywCompletePendingConnect(_In_ PCYW_ADAPTER Adapter, _In_ NDIS_STATUS Status);
  VOID CywAbortPendingOids(_In_ PCYW_ADAPTER Adapter, _In_ NDIS_STATUS Status);
+@@ -1106,6 +1127,8 @@ VOID CywDiagDriverEntry(_In_ PUNICODE_STRING RegistryPath, _In_ NTSTATUS Status)
+ VOID CywDiagInitCalled(VOID);
+ VOID CywDiagOid(_In_ ULONG Oid, _In_ ULONG Kind, _In_ NDIS_STATUS Status);
+ VOID CywDiagValue(_In_ PCWSTR Name, _In_ ULONG Value);
++ULONG CywServiceRead(_In_ PCWSTR Name, _In_ ULONG Default);
++VOID CywServiceStore(_In_ PCWSTR Name, _In_ ULONG Value);
+ VOID CywDiagBssSnapshot(_In_ PCYW_ADAPTER Adapter);
+ #else
+ #define CywDiagBssSnapshot(Adapter) ((VOID)(Adapter))
 diff --git a/drivers/wifi-cyw43455/src/diag.c b/drivers/wifi-cyw43455/src/diag.c
-index 5bee755..4d45634 100644
+index 5bee755..071c896 100644
 --- a/drivers/wifi-cyw43455/src/diag.c
 +++ b/drivers/wifi-cyw43455/src/diag.c
-@@ -344,6 +344,31 @@ CywDiagInitCalled(
+@@ -339,11 +339,89 @@ CywDiagValue(
+     CywDiagServiceWrite(Name, Value);
+ }
+ 
++/* A DWORD under Services\cyw43455 that outlives the boot (PASSIVE_LEVEL). */
++ULONG
++CywServiceRead(
++    _In_ PCWSTR Name,
++    _In_ ULONG Default)
++{
++    OBJECT_ATTRIBUTES Attributes;
++    UNICODE_STRING Path, Value;
++    HANDLE Key;
++    ULONG Got = 0, Result = Default;
++    UCHAR Data[sizeof(KEY_VALUE_PARTIAL_INFORMATION) + sizeof(ULONG)];
++    PKEY_VALUE_PARTIAL_INFORMATION Info = (PKEY_VALUE_PARTIAL_INFORMATION)Data;
++
++    if (CywServicePath[0] == UNICODE_NULL || KeGetCurrentIrql() != PASSIVE_LEVEL)
++        return Default;
++    RtlInitUnicodeString(&Path, CywServicePath);
++    RtlInitUnicodeString(&Value, Name);
++    InitializeObjectAttributes(&Attributes, &Path,
++                               OBJ_CASE_INSENSITIVE | OBJ_KERNEL_HANDLE, NULL, NULL);
++    if (!NT_SUCCESS(ZwOpenKey(&Key, KEY_QUERY_VALUE, &Attributes)))
++        return Default;
++    if (NT_SUCCESS(ZwQueryValueKey(Key, &Value, KeyValuePartialInformation,
++                                   Info, sizeof(Data), &Got)) &&
++        Info->Type == REG_DWORD && Info->DataLength == sizeof(ULONG))
++    {
++        Result = *(PULONG)Info->Data;
++    }
++    ZwClose(Key);
++    return Result;
++}
++
++VOID
++CywServiceStore(
++    _In_ PCWSTR Name,
++    _In_ ULONG Value)
++{
++    OBJECT_ATTRIBUTES Attributes;
++    UNICODE_STRING Path;
++    HANDLE Key;
++
++    CywDiagServiceWrite(Name, Value);
++    if (CywServicePath[0] == UNICODE_NULL || KeGetCurrentIrql() != PASSIVE_LEVEL)
++        return;
++    RtlInitUnicodeString(&Path, CywServicePath);
++    InitializeObjectAttributes(&Attributes, &Path,
++                               OBJ_CASE_INSENSITIVE | OBJ_KERNEL_HANDLE, NULL, NULL);
++    if (NT_SUCCESS(ZwOpenKey(&Key, KEY_SET_VALUE, &Attributes)))
++    {
++        (VOID)ZwFlushKey(Key);
++        ZwClose(Key);
++    }
++}
++
+ VOID
+ CywDiagInitCalled(
      VOID)
  {
      CywDiagServiceWrite(L"DiagInitCalls", (ULONG)InterlockedIncrement(&CywServiceInitCalls));
@@ -187,7 +266,7 @@ index 5bee755..4d45634 100644
      CywDiagServiceWrite(L"DiagSvcFailStage", 0);
      CywDiagServiceWrite(L"DiagSvcStatus", 0);
 diff --git a/drivers/wifi-cyw43455/src/fwil.c b/drivers/wifi-cyw43455/src/fwil.c
-index 170ebfb..d89f6ef 100644
+index 170ebfb..070b8d8 100644
 --- a/drivers/wifi-cyw43455/src/fwil.c
 +++ b/drivers/wifi-cyw43455/src/fwil.c
 @@ -58,6 +58,34 @@ CywWriteSdpcmHeader(
@@ -268,6 +347,15 @@ index 170ebfb..d89f6ef 100644
      }
      KeReleaseMutex(&Adapter->F2Lock, FALSE);
      return Status;
+@@ -278,7 +315,7 @@ CywSdpcmRecvCtl(
+         {
+             FrameLen = ReadUnalignedU16((PUSHORT)Frame);
+             if (FrameLen >= SDPCM_HEADER_LEN &&
+-                FrameLen <= CYW_CONTROL_BUFFER_SIZE &&
++                FrameLen <= CYW_CONTROL_BUFFER_SIZE - CYW_F2_BLOCKSIZE &&
+                 ((Frame[0] ^ Frame[2]) == 0xFF) &&
+                 ((Frame[1] ^ Frame[3]) == 0xFF))
+             {
 @@ -1239,14 +1276,16 @@ CywConnect(
  
      Status = CywFilIovarSetInt(Adapter, "mfp",
@@ -320,10 +408,15 @@ index 170ebfb..d89f6ef 100644
                  CywIndicateLinkState(Adapter, FALSE, 0);
              }
          }
-@@ -1864,6 +1920,30 @@ CywRxData(
+@@ -1864,6 +1920,35 @@ CywRxData(
      }
  
      InterlockedIncrement64(&Adapter->RxOkCount);
++    if (Adapter->F2BlockMode && !Adapter->F2BlockProven && ++Adapter->F2BlockGood >= 200)
++    {
++        Adapter->F2BlockProven = TRUE;
++        CywServiceStore(L"F2BlockState", 1);
++    }
 +    if ((USHORT)((Pay[12] << 8) | Pay[13]) == ETH_P_EAPOL)
 +    {
 +        /* Windows discards data received before the association completes, and
@@ -351,7 +444,7 @@ index 170ebfb..d89f6ef 100644
      return Nbl;
  }
  
-@@ -2057,6 +2137,129 @@ CywRxFail(
+@@ -2057,6 +2142,141 @@ CywRxFail(
      return STATUS_SUCCESS;
  }
  
@@ -463,6 +556,18 @@ index 170ebfb..d89f6ef 100644
 +        Adapter->BeatLogMs = Now;
 +        CywDiagValue(L"DiagLiveSec", (ULONG)(Now / 1000));
 +        CywDiagValue(L"DiagLiveTxOk", (ULONG)TxOk);
++        {
++            LARGE_INTEGER Frequency;
++            LONG Count = InterlockedExchange(&Adapter->CmdCount, 0);
++            LONG64 Ticks = InterlockedExchange64(&Adapter->CmdTicks, 0);
++
++            (VOID)KeQueryPerformanceCounter(&Frequency);
++            /* Requests in the last interval and their mean duration. */
++            CywDiagValue(L"DiagLiveCmds", (ULONG)Count);
++            CywDiagValue(L"DiagLiveCmdUs", Count ?
++                         (ULONG)(Ticks * 1000000 / Frequency.QuadPart / Count) : 0);
++            CywDiagValue(L"DiagLiveF2Block", Adapter->F2BlockMode);
++        }
 +        CywDiagValue(L"DiagLiveTxErr", (ULONG)Adapter->TxErrCount);
 +        CywDiagValue(L"DiagLiveRxOk", (ULONG)Adapter->RxOkCount);
 +        CywDiagValue(L"DiagLiveRxFail", Adapter->RxFailCount);
@@ -481,7 +586,7 @@ index 170ebfb..d89f6ef 100644
  /* Single owner of all F2 FIFO traffic: pumps the deferred TX queue, receives
   * frames, and dispatches control responses, firmware events and RX data.
   * Woken by the card interrupt, by TX submission, or to exit. */
-@@ -2098,6 +2301,7 @@ CywBusThread(
+@@ -2098,6 +2318,7 @@ CywBusThread(
              (InterlockedExchange(&Adapter->CardInterruptPending, 0) != 0);
          HadF1Interrupt =
              (InterlockedExchange(&Adapter->F1InterruptPending, 0) != 0);
@@ -619,3 +724,92 @@ index 47f426d..52cb43a 100644
                  CywIndicateLinkState(Adapter, FALSE, 0);
              }
  
+diff --git a/drivers/wifi-cyw43455/src/sdio.c b/drivers/wifi-cyw43455/src/sdio.c
+index 72a9499..8364054 100644
+--- a/drivers/wifi-cyw43455/src/sdio.c
++++ b/drivers/wifi-cyw43455/src/sdio.c
+@@ -765,6 +765,7 @@ CywSdioRw(
+     }
+ 
+     if (Function != Adapter->LocalFunction && Function == CYW_SDIO_FUNC_RADIO &&
++        !(BlockMode && Adapter->F2BlockMode) &&
+         (BlockMode || Length > CYW_F2_BLOCKSIZE))
+     {
+         /* F2 FIFO from the FN_1 PDO: fixed address, byte mode, <= 512 B each. */
+@@ -787,10 +788,25 @@ CywSdioRw(
+     if (Mdl == NULL)
+         return STATUS_INSUFFICIENT_RESOURCES;
+ 
+-    Status = CywSdCmd53(Adapter->SdBus.Context, Function, Write, Address, Increment,
+-                        BlockMode, BlockSize, Mdl, Length, &R5);
++    {
++        LARGE_INTEGER Start = KeQueryPerformanceCounter(NULL);
++
++        Status = CywSdCmd53(Adapter->SdBus.Context, Function, Write, Address, Increment,
++                            BlockMode, BlockSize, Mdl, Length, &R5);
++        InterlockedAdd64(&Adapter->CmdTicks,
++                         KeQueryPerformanceCounter(NULL).QuadPart - Start.QuadPart);
++        InterlockedIncrement(&Adapter->CmdCount);
++    }
+     if (!NT_SUCCESS(Status))
++    {
+         CywSdioRecordError(Adapter, Status, Function, TRUE, Write, Address, R5);
++        if (BlockMode && Function == CYW_SDIO_FUNC_RADIO && Adapter->F2BlockMode)
++        {
++            /* Stay with byte mode, this boot and the following ones. */
++            Adapter->F2BlockMode = FALSE;
++            CywServiceStore(L"F2BlockState", 0);
++        }
++    }
+ 
+     if (OwnedMdl)
+         IoFreeMdl(Mdl);
+@@ -925,6 +941,21 @@ CywSdioSetBlockSize(
+ 
+     if (Adapter->LocalFunction == CYW_SDIO_FUNC_BACKPLANE && Adapter->RemoteFunction == 0)
+     {
++        /* sdbus sizes block transfers from this PDO's (F1) block length, so
++         * give F2 the same one. F2BlockState: absent = not tried yet, 0 = a
++         * trial that never received data (or failed), 1 = works. */
++        ULONG State = CywServiceRead(L"F2BlockState", 2);
++        BOOLEAN Blocks = State != 0 && Adapter->F1BlockSize != 0 &&
++                         Adapter->F1BlockSize <= BlockSize;
++
++        if (Blocks)
++        {
++            BlockSize = Adapter->F1BlockSize;
++            Adapter->F2BlockProven = (State == 1);
++            Adapter->F2BlockGood = 0;
++            if (State != 1)
++                CywServiceStore(L"F2BlockState", 0);
++        }
+         /* FBR2 block size written directly (Linux: F0 0x210/0x211 = 0x00/0x02).
+          * Transfers on F2 use byte mode, so this only informs the card. */
+         NTSTATUS S2 = CywSdioWriteByte(Adapter, CYW_SDIO_FUNC_BUS, 0x210,
+@@ -935,7 +966,8 @@ CywSdioSetBlockSize(
+         if (!NT_SUCCESS(S2))
+             return S2;
+         Adapter->F2BlockSize = BlockSize;
+-        CYW_INFO("F2 block size %lu (FBR2 direct, byte-mode transfers)", BlockSize);
++        Adapter->F2BlockMode = Blocks;
++        CYW_INFO("F2 block size %lu (FBR2 direct, block mode %u)", BlockSize, Blocks);
+         return STATUS_SUCCESS;
+     }
+ 
+@@ -1020,6 +1052,16 @@ CywSdioFifo(
+ 
+     /* Callers reserve padding for the final word of an SDPCM frame. */
+     Length = CYW_ALIGN_UP(Length, sizeof(ULONG));
++    /* In block mode a whole frame goes in one command: pad to a block, as
++     * brcmfmac does. Every caller's buffer has a block of slack. */
++    if (Adapter->F2BlockMode && Length > BlockSize)
++    {
++        ULONG Padded = CYW_ALIGN_UP(Length, BlockSize);
++
++        if (Write)
++            RtlZeroMemory(Buffer + Length, Padded - Length);
++        Length = Padded;
++    }
+     KeWaitForSingleObject(&Adapter->BackplaneLock, Executive, KernelMode, FALSE, NULL);
+     Status = CywBackplaneSetWindowLocked(Adapter, Adapter->ChipCommonBase ?
+                                          Adapter->ChipCommonBase : SI_ENUM_BASE_DEFAULT);
