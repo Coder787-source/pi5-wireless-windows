@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
-// Disk lower filter for the Pi 5's NVMe SSD. Makes sector 0 (the protective
-// MBR the Pi's boot loader needs) read-only: a one-sector write to it is
+// Disk lower filter for the Pi 5's NVMe SSD. Trim (UNMAP) requests are answered
+// without reaching the drive, and sector 0 (the protective
+// MBR the Pi's boot loader needs) is read-only: a one-sector write to it is
 // completed without reaching the drive, and who tried is recorded under
 // Services\pi5mbr. Every other request, and every other disk, passes through.
 #include <ntddk.h>
@@ -33,6 +34,12 @@ typedef struct {
 
 static WCHAR gKey[260];
 static volatile LONG gCount;
+static volatile LONG gUnmaps, gAttached;
+
+static VOID Number(PCWSTR Name, ULONG Value)
+{
+    RtlWriteRegistryValue(RTL_REGISTRY_ABSOLUTE, gKey, Name, REG_DWORD, &Value, sizeof(Value));
+}
 
 static WORKER_THREAD_ROUTINE Record;
 _Use_decl_annotations_
@@ -80,12 +87,53 @@ static VOID Record(PVOID Context)
                               (ULONG)((p - text + 1) * sizeof(WCHAR)));
         ExFreePoolWithTag(text, TAG);
     }
-    RtlWriteRegistryValue(RTL_REGISTRY_ABSOLUTE, gKey, L"EventCount", REG_DWORD, &total, sizeof(total));
+    Number(L"EventCount", total);
+    Number(L"UnmapCount", (ULONG)gUnmaps);
     if (m) ExFreePoolWithTag(m, TAG);
     ExFreePoolWithTag(e, TAG);
 }
 
-// TRUE when the request was a write of exactly sector 0 and must not go down.
+static VOID Queue(PEVENT_REC e)
+{
+    KeQuerySystemTimePrecise(&e->Time);
+    RtlStringCbCopyA(e->Process, sizeof(e->Process), PsGetProcessImageFileName(PsGetCurrentProcess()));
+    e->Frames = RtlCaptureStackBackTrace(1, FRAMES, e->Stack, NULL);
+#pragma warning(suppress: 4996)
+    ExInitializeWorkItem(&e->Work, Record, e);
+#pragma warning(suppress: 4996)
+    ExQueueWorkItem(&e->Work, DelayedWorkQueue);
+}
+
+// A trim request: record the first few and any that names sector 0. The drive
+// never sees it; trim is only a hint, so reporting success loses nothing.
+static VOID Trim(PIRP Irp, ULONG Length)
+{
+    PUCHAR data = NULL;
+    ULONG i, j, ranges = 0, first = 0, firstBlocks = 0, zero = 0;
+    ULONGLONG lba;
+    ULONG count;
+    LONG n = InterlockedIncrement(&gUnmaps);
+    PEVENT_REC e;
+
+    if (Irp->MdlAddress != NULL)
+        data = MmGetSystemAddressForMdlSafe(Irp->MdlAddress, NormalPagePriority | MdlMappingNoExecute);
+    if (data != NULL && Length > MmGetMdlByteCount(Irp->MdlAddress)) Length = MmGetMdlByteCount(Irp->MdlAddress);
+    for (i = 8; data != NULL && i + 16 <= Length; i += 16, ranges++) {
+        lba = 0; count = 0;
+        for (j = 0; j < 8; j++) lba = (lba << 8) | data[i + j];
+        for (j = 8; j < 12; j++) count = (count << 8) | data[i + j];
+        if (ranges == 0) { first = lba > MAXULONG ? MAXULONG : (ULONG)lba; firstBlocks = count; }
+        if (lba == 0 && count != 0) zero++;
+    }
+    if (n > 4 && zero == 0 && (n & 63) != 0) return;
+    e = ExAllocatePool2(POOL_FLAG_NON_PAGED, sizeof(*e), TAG);
+    if (e == NULL) return;
+    e->Op = SCSIOP_UNMAP; e->Blocks = firstBlocks; e->Length = first; e->NonZero = zero;
+    e->Blocked = ranges;
+    Queue(e);
+}
+
+// TRUE when the request must not go down: a trim, or a write of exactly sector 0.
 static BOOLEAN Inspect(PIRP Irp, PIO_STACK_LOCATION s)
 {
     PSTORAGE_REQUEST_BLOCK_HEADER srb = (PSTORAGE_REQUEST_BLOCK_HEADER)s->Parameters.Scsi.Srb;
@@ -102,6 +150,14 @@ static BOOLEAN Inspect(PIRP Irp, PIO_STACK_LOCATION s)
     cdb = SrbGetCdb(srb);
     if (cdb == NULL) return FALSE;
     op = cdb->CDB6GENERIC.OperationCode;
+    if (op == SCSIOP_UNMAP) {
+        len = SrbGetDataTransferLength(srb);
+        Trim(Irp, len);
+        SrbSetSrbStatus(srb, SRB_STATUS_SUCCESS);
+        SrbSetScsiStatus(srb, SCSISTAT_GOOD);
+        Irp->IoStatus.Information = len;
+        return TRUE;
+    }
     if (op == SCSIOP_WRITE || op == SCSIOP_WRITE_VERIFY) {
         lba = ((ULONG)cdb->CDB10.LogicalBlockByte0 << 24) | ((ULONG)cdb->CDB10.LogicalBlockByte1 << 16) |
               ((ULONG)cdb->CDB10.LogicalBlockByte2 << 8) | cdb->CDB10.LogicalBlockByte3;
@@ -120,18 +176,12 @@ static BOOLEAN Inspect(PIRP Irp, PIO_STACK_LOCATION s)
 
     e = ExAllocatePool2(POOL_FLAG_NON_PAGED, sizeof(*e), TAG);
     if (e != NULL) {
-        KeQuerySystemTimePrecise(&e->Time);
         if (data != NULL && len >= 512) {
             for (i = 0; i < 512; i++) if (data[i]) nz++;
             RtlCopyMemory(e->Head, data + 0x1BE, sizeof(e->Head));
         } else nz = MAXULONG;
         e->Op = op; e->Blocks = blocks; e->Length = len; e->NonZero = nz; e->Blocked = block;
-        RtlStringCbCopyA(e->Process, sizeof(e->Process), PsGetProcessImageFileName(PsGetCurrentProcess()));
-        e->Frames = RtlCaptureStackBackTrace(0, FRAMES, e->Stack, NULL);
-#pragma warning(suppress: 4996)
-        ExInitializeWorkItem(&e->Work, Record, e);
-#pragma warning(suppress: 4996)
-        ExQueueWorkItem(&e->Work, DelayedWorkQueue);
+        Queue(e);
     }
     if (block) {
         SrbSetSrbStatus(srb, SRB_STATUS_SUCCESS);
@@ -220,6 +270,14 @@ static NTSTATUS Pnp(PDEVICE_OBJECT Dev, PIRP Irp)
     if (st == STATUS_PENDING) {
         KeWaitForSingleObject(&ev, Executive, KernelMode, FALSE, NULL);
         st = Irp->IoStatus.Status;
+    }
+    if (minor == IRP_MN_START_DEVICE && x->Guard) {
+        // Proof for an offline reader that the filter is really on this drive.
+        LARGE_INTEGER now;
+        KeQuerySystemTimePrecise(&now);
+        Number(L"Version", 2);
+        Number(L"Attached", (ULONG)InterlockedIncrement(&gAttached));
+        RtlWriteRegistryValue(RTL_REGISTRY_ABSOLUTE, gKey, L"AttachedAt", REG_QWORD, &now.QuadPart, sizeof(now));
     }
     if (minor == IRP_MN_START_DEVICE && NT_SUCCESS(st) &&
         (x->Lower->Characteristics & FILE_REMOVABLE_MEDIA))
