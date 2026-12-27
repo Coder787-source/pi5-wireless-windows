@@ -1,0 +1,43 @@
+# Mesa's Direct3D 10 layer over its V3D driver, for Windows ARM64. Runs on Linux;
+# the Microsoft driver-kit headers it needs come from the WDK package on NuGet and
+# are not stored in the repository or the artifact.
+name: Build Mesa Direct3D 10 for Pi 5
+on:
+  workflow_dispatch:
+  push:
+    branches: [wifi-fix]
+    paths: ["gfx/mesa/**", ".github/workflows/mesa-d3d10.yml"]
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Tools
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq flex bison glslang-tools >/dev/null
+          pip install -q --break-system-packages ziglang==0.17.1 meson ninja mako pyyaml packaging
+      - name: Driver-kit headers
+        run: |
+          base=https://api.nuget.org/v3-flatcontainer/microsoft.windows.wdk.arm64
+          v=$(curl -sf $base/index.json | python3 -c 'import json,sys; print([v for v in json.load(sys.stdin)["versions"] if v.startswith("10.0.26100.") and "-" not in v][-1])')
+          echo "WDK $v"
+          curl -sfL -o wdk.zip $base/$v/microsoft.windows.wdk.arm64.$v.nupkg
+          unzip -q wdk.zip 'c/Include/*' -d wdk
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/zig
+          key: zig-mesa-${{ github.run_id }}
+          restore-keys: zig-mesa-
+      - name: Build
+        shell: bash
+        run: sh gfx/mesa/build-d3d10.sh "$(echo "$PWD"/wdk/c/Include/10.0.*)" "$RUNNER_TEMP/mesa" 2>&1 | tee build.log
+      - name: Show errors
+        if: failure()
+        run: grep -E -A4 "error:|^FAILED|undefined symbol" build.log | grep -v _WIN32_WINNT | head -200 || true
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pi5-d3d10
+          if-no-files-found: error
+          path: ${{ runner.temp }}/mesa/out

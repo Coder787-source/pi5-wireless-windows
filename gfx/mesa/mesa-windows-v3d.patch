@@ -1,3 +1,15 @@
+diff --git a/meson.build b/meson.build
+index ab5b21f..430d96f 100644
+--- a/meson.build
++++ b/meson.build
+@@ -797,6 +797,7 @@ if with_gallium_st_d3d10umd
+            with_gallium_swrast,
+            with_gallium_virgl,
+            with_gallium_yttrium,
++           with_gallium_v3d,
+          ].contains(true)
+     error('The d3d10umd state tracker requires gallium softpipe/llvmpipe, virgl, or Yttrium.')
+   endif
 diff --git a/src/gallium/auxiliary/meson.build b/src/gallium/auxiliary/meson.build
 index edac06d..4bb700e 100644
 --- a/src/gallium/auxiliary/meson.build
@@ -111,3 +123,19 @@ index ac7b2bf..8a25409 100644
          (void)mtx_init(&screen->bo_handles_mutex, mtx_plain);
          screen->bo_handles = util_hash_table_create_ptr_keys();
  
+diff --git a/src/gallium/meson.build b/src/gallium/meson.build
+index d9b9c93..37e5600 100644
+--- a/src/gallium/meson.build
++++ b/src/gallium/meson.build
+@@ -244,7 +244,10 @@ if with_platform_haiku
+ endif
+ if with_gallium_st_d3d10umd
+   subdir('frontends/d3d10umd')
+-  subdir('targets/d3d10umd')
++  # A V3D-only build links its own target (gfx/mesa in the Pi 5 port).
++  if with_gallium_swrast or with_gallium_virgl or with_gallium_yttrium
++    subdir('targets/d3d10umd')
++  endif
+ endif
+ if with_platform_windows
+   if with_opengl
