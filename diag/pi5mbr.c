@@ -275,7 +275,7 @@ static NTSTATUS Pnp(PDEVICE_OBJECT Dev, PIRP Irp)
         // Proof for an offline reader that the filter is really on this drive.
         LARGE_INTEGER now;
         KeQuerySystemTimePrecise(&now);
-        Number(L"Version", 2);
+        Number(L"Version", 3);
         Number(L"Attached", (ULONG)InterlockedIncrement(&gAttached));
         RtlWriteRegistryValue(RTL_REGISTRY_ABSOLUTE, gKey, L"AttachedAt", REG_QWORD, &now.QuadPart, sizeof(now));
     }
@@ -295,7 +295,8 @@ static NTSTATUS Add(PDRIVER_OBJECT Drv, PDEVICE_OBJECT Pdo)
 {
     PDEVICE_OBJECT d;
     PEXT x;
-    WCHAR id[200] = { 0 };
+    PWCHAR id = NULL;
+    ULONG room = 4096;
     UNICODE_STRING have, want = RTL_CONSTANT_STRING(L"SCSI\\DISKNVME");
     ULONG got = 0;
     NTSTATUS st = IoCreateDevice(Drv, sizeof(EXT), NULL, FILE_DEVICE_DISK, FILE_DEVICE_SECURE_OPEN, FALSE, &d);
@@ -306,10 +307,16 @@ static NTSTATUS Add(PDRIVER_OBJECT Drv, PDEVICE_OBJECT Pdo)
     RtlZeroMemory(x, sizeof(*x));
     IoInitializeRemoveLock(&x->Lock, TAG, 0, 0);
     // Only NVMe drives: SCSI\\DiskNVMe____<model>. USB sticks and mounted images differ.
-    st = IoGetDeviceProperty(Pdo, DevicePropertyHardwareID, sizeof(id) - sizeof(WCHAR), id, &got);
-    if (NT_SUCCESS(st) || st == STATUS_BUFFER_TOO_SMALL) {
-        RtlInitUnicodeString(&have, id);
-        x->Guard = RtlPrefixUnicodeString(&want, &have, TRUE);
+    // The list of hardware IDs runs to several hundred characters, and a buffer
+    // that is too small gets nothing back at all.
+    id = ExAllocatePool2(POOL_FLAG_PAGED, room, TAG);
+    if (id != NULL) {
+        st = IoGetDeviceProperty(Pdo, DevicePropertyHardwareID, room - sizeof(WCHAR), id, &got);
+        if (NT_SUCCESS(st)) {
+            RtlInitUnicodeString(&have, id);
+            x->Guard = RtlPrefixUnicodeString(&want, &have, TRUE);
+        }
+        ExFreePoolWithTag(id, TAG);
     }
     x->Lower = IoAttachDeviceToDeviceStack(d, Pdo);
     if (x->Lower == NULL) { IoDeleteDevice(d); return STATUS_SUCCESS; }
