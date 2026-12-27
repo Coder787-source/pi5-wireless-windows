@@ -78,6 +78,7 @@ $zig c++ -target aarch64-windows-gnu -shared -o "$work/out/pi5_d3d10.dll" \
     "$work/out/v3d_d3d10.o" "$work/out/pi5_drm.o" "$work/out/stubs.o" "$work/out/pi5_d3d10.def" \
     -Wl,--whole-archive $umd -Wl,--no-whole-archive $libs "$work/libs/libz.a" \
     -L"$work/libs" -lsynchronization -lgdi32 -luser32 -lws2_32 -lversion -lshlwapi -lntdll -ladvapi32
-$zig c++ -target aarch64-windows-gnu -O2 "$here/pi5_d3d.cpp" -o "$work/out/pi5_d3d.exe" -ld3d11 -ldxguid
+$zig c++ -target aarch64-windows-gnu -O2 "$here/pi5_d3d.cpp" -o "$work/out/pi5_d3d.exe" -ld3d11 -ldxgi -ldxguid
+$zig cc -target aarch64-windows-gnu -O2 -s -shared "$here/umd_switch.c" -o "$work/out/Pi5D3D.dll"
 rm -f "$work"/out/*.o
 ls -l "$work/out"

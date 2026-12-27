@@ -124,10 +124,28 @@ index ac7b2bf..8a25409 100644
          screen->bo_handles = util_hash_table_create_ptr_keys();
  
 diff --git a/src/gallium/frontends/d3d10umd/Adapter.cpp b/src/gallium/frontends/d3d10umd/Adapter.cpp
-index b9d75f8..06ccc30 100644
+index b9d75f8..c846507 100644
 --- a/src/gallium/frontends/d3d10umd/Adapter.cpp
 +++ b/src/gallium/frontends/d3d10umd/Adapter.cpp
-@@ -327,6 +327,7 @@ OpenAdapter10_2(__inout D3D10DDIARG_OPENADAPTER *pOpenData)   // IN
+@@ -262,10 +262,13 @@ GetCaps(D3D10DDI_HADAPTER hAdapter,
+             D3D11DDI_ENCODE_3DPIPELINESUPPORT_CAP(
+                D3D11DDI_3DPIPELINELEVEL_10_0) |
+             D3D11DDI_ENCODE_3DPIPELINESUPPORT_CAP(
+-               D3D11DDI_3DPIPELINELEVEL_10_1) |
+-            D3D11DDI_ENCODE_3DPIPELINESUPPORT_CAP(
+-               D3D11DDI_3DPIPELINELEVEL_11_0);
+-#if SUPPORT_D3D11_1
++               D3D11DDI_3DPIPELINELEVEL_10_1)
++#ifndef PI5_V3D /* V3D has no tessellation */
++            | D3D11DDI_ENCODE_3DPIPELINESUPPORT_CAP(
++               D3D11DDI_3DPIPELINELEVEL_11_0)
++#endif
++            ;
++#if SUPPORT_D3D11_1 && !defined(PI5_V3D)
+          if (ExposeD3D11_1()) {
+             pipeline_caps |= D3D11DDI_ENCODE_3DPIPELINESUPPORT_CAP(
+                D3D11_1DDI_3DPIPELINELEVEL_11_1);
+@@ -327,6 +330,7 @@ OpenAdapter10_2(__inout D3D10DDIARG_OPENADAPTER *pOpenData)   // IN
  {
     LOG_ENTRYPOINT();
  
@@ -221,8 +239,23 @@ index ae646cf..08e3bf2 100644
 +}
 +
  }
+diff --git a/src/gallium/frontends/d3d10umd/gdikmt_d3dddi.cpp b/src/gallium/frontends/d3d10umd/gdikmt_d3dddi.cpp
+index d939664..821df2e 100644
+--- a/src/gallium/frontends/d3d10umd/gdikmt_d3dddi.cpp
++++ b/src/gallium/frontends/d3d10umd/gdikmt_d3dddi.cpp
+@@ -28,6 +28,10 @@ HRESULT
+ gdikmt_d3dddi_init_residency(struct gdikmt_device_d3dddi *device,
+                             const void *runtime_callbacks, UINT runtime_version)
+ {
++#ifdef PI5_V3D
++   /* Mesa's V3D driver allocates through its own escape, not the runtime. */
++   return S_OK;
++#endif
+    VIOGPU_ADAPTERINFO info = {};
+    D3DDDICB_QUERYADAPTERINFO query = {};
+    query.pPrivateDriverData = &info;
 diff --git a/src/gallium/frontends/d3d10umd/meson.build b/src/gallium/frontends/d3d10umd/meson.build
-index 0462ce1..7395e20 100644
+index 0462ce1..0b7a047 100644
 --- a/src/gallium/frontends/d3d10umd/meson.build
 +++ b/src/gallium/frontends/d3d10umd/meson.build
 @@ -2,13 +2,6 @@ inc_d3d10umd = include_directories('.')
@@ -239,7 +272,7 @@ index 0462ce1..7395e20 100644
    'Debug.cpp',
    'Device.cpp',
    'Draw.cpp',
-@@ -31,6 +24,11 @@ if cc.get_argument_syntax() == 'gcc'
+@@ -31,10 +24,19 @@ if cc.get_argument_syntax() == 'gcc'
    _c_args_d3d10umd += '-Wno-unknown-pragmas'
  endif
  
@@ -251,6 +284,14 @@ index 0462ce1..7395e20 100644
  if not with_gallium_yttrium
    d3d10umd_files += files('YttriumStubs.cpp')
  endif
+ 
++if with_gallium_v3d
++  _c_args_d3d10umd += '-DPI5_V3D'
++endif
++
+ libd3d10umd = static_library(
+   'd3d10umd',
+   d3d10umd_files,
 diff --git a/src/gallium/meson.build b/src/gallium/meson.build
 index d9b9c93..37e5600 100644
 --- a/src/gallium/meson.build

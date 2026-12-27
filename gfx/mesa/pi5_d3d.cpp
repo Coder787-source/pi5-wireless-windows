@@ -52,36 +52,28 @@ static const char shader[] =
     "P vs(V v) { P o; o.p = v.p; o.c = v.c; return o; }\n"
     "float4 ps(P p) : SV_Target { return p.c; }\n";
 
-int main(void)
+int main(int argc, char **argv)
 {
     SetUnhandledExceptionFilter(crashed);
     AddVectoredExceptionHandler(1, debug_text);
-    HMODULE module = LoadLibraryA("pi5_d3d10.dll");
-    if (!module) return fail("cannot load pi5_d3d10.dll", GetLastError());
-    ID3D11Device *dev = NULL; ID3D11DeviceContext *ctx = NULL;
-    /* Say which step of loading fails. */
-    IDXGIFactory1 *factory = NULL; IDXGIAdapter *software = NULL;
-    HRESULT probe = CreateDXGIFactory1(__uuidof(IDXGIFactory1), (void **)&factory);
-    if (SUCCEEDED(probe)) probe = factory->CreateSoftwareAdapter(module, &software);
-    printf("probe: CreateSoftwareAdapter 0x%08lx\n", (unsigned long)probe);
-    typedef HRESULT (WINAPI *Create10)(IDXGIAdapter *, int, HMODULE, UINT, UINT, void **);
-    HMODULE d3d10 = LoadLibraryA("d3d10.dll");
-    Create10 create10 = d3d10 ? (Create10)(void *)GetProcAddress(d3d10, "D3D10CreateDevice") : NULL;
-    void *dev10 = NULL;
-    if (create10) probe = create10(NULL, 3 /* software */, module, 0, 29 /* SDK */, &dev10);
-    printf("probe: D3D10CreateDevice 0x%08lx\n", (unsigned long)probe);
-    if (software) {
-        D3D_FEATURE_LEVEL level = D3D_FEATURE_LEVEL_10_0;
-        probe = D3D11CreateDevice(software, D3D_DRIVER_TYPE_UNKNOWN, NULL, 0, &level, 1,
-                                  D3D11_SDK_VERSION, &dev, NULL, &ctx);
-        printf("probe: D3D11CreateDevice on that adapter 0x%08lx\n", (unsigned long)probe);
+    /* Ask the installed driver's switch DLL for Mesa; "base" keeps the original. */
+    bool base = argc > 1 && !strcmp(argv[1], "base");
+    if (!base) SetEnvironmentVariableA("PI5_MESA", "1");
+    IDXGIFactory1 *factory = NULL; IDXGIAdapter1 *adapter = NULL, *each;
+    HRESULT hr = CreateDXGIFactory1(__uuidof(IDXGIFactory1), (void **)&factory);
+    if (FAILED(hr)) return fail("CreateDXGIFactory1", hr);
+    for (UINT i = 0; factory->EnumAdapters1(i, &each) == S_OK; i++) {
+        DXGI_ADAPTER_DESC1 desc; each->GetDesc1(&desc);
+        printf("adapter %u: %ls, vendor %04x, flags %u\n", i, desc.Description, desc.VendorId, (unsigned)desc.Flags);
+        if (!adapter && desc.VendorId != 0x1414 && !(desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE)) adapter = each;
     }
     fflush(stdout);
+    if (!adapter) return fail("no hardware adapter", 0);
+    ID3D11Device *dev = NULL; ID3D11DeviceContext *ctx = NULL;
     D3D_FEATURE_LEVEL wanted = D3D_FEATURE_LEVEL_10_0, got;
-    HRESULT hr = S_OK;
-    if (dev) got = dev->GetFeatureLevel();
-    else hr = D3D11CreateDevice(NULL, D3D_DRIVER_TYPE_SOFTWARE, module, 0, &wanted, 1,
-                                D3D11_SDK_VERSION, &dev, &got, &ctx);
+    hr = D3D11CreateDevice(adapter, D3D_DRIVER_TYPE_UNKNOWN, NULL, 0, &wanted, 1,
+                           D3D11_SDK_VERSION, &dev, &got, &ctx);
+    printf("mesa driver loaded: %s\n", GetModuleHandleA("pi5_d3d10.dll") ? "yes" : "no");
     if (FAILED(hr)) return fail("D3D11CreateDevice", hr);
     printf("device: created, feature level %x\n", (unsigned)got); fflush(stdout);
 
