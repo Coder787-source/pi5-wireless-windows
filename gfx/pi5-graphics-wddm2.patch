@@ -12,14 +12,14 @@ index f65f9ec..dd69bf3 100644
  
  extern "C"
 diff --git a/pi5-graphics/display/pi5-display-hw.cxx b/pi5-graphics/display/pi5-display-hw.cxx
-index 981295b..a0f5826 100644
+index 981295b..8e641d3 100644
 --- a/pi5-graphics/display/pi5-display-hw.cxx
 +++ b/pi5-graphics/display/pi5-display-hw.cxx
 @@ -48,6 +48,7 @@ NTSTATUS PI5_DISPLAY_HW::FindPostPort(const DXGK_DEVICE_INFO *device,const DXGK_
                  ULONG base=0x4000+head*4;
                  if(!FirmwarePlane(read(base)) || (read(base+20)&15)!=0 || read(base+24)!=display->PhysicAddress.LowPart ||
                     read(base+28)!=display->Pitch || read(base+12)!=((display->Height-1)<<16 | (display->Width-1)))continue;
-+                for(ULONG i=0;i<8;i+=2)BddTrace(116+i/2,STATUS_SUCCESS,read(base+i*4),read(base+i*4+4));
++                for(ULONG word=0;word<8;word+=2)BddTrace(116+word/2,STATUS_SUCCESS,read(base+word*4),read(base+word*4+4));
                  *port=candidate;status=STATUS_SUCCESS;break;
              }
              MmUnmapIoSpace(hvs,Sizes[0]);return BddTrace(115,status,status==STATUS_SUCCESS?*port:MAXULONG,display->PhysicAddress.LowPart);
@@ -36,7 +36,7 @@ index 981295b..a0f5826 100644
 +       // matched the Windows framebuffer against the POST port's list, and
 +       // handback restores that list word for word, so a mismatch here is
 +       // only logged for the POST port. Other ports are still validated.
-+       for(ULONG i=0;i<8;i+=2)BddTrace(120+i/2,STATUS_SUCCESS,Read(0,0x4000+(OldHead+i)*4),Read(0,0x4000+(OldHead+i+1)*4));
++       for(ULONG word=0;word<8;word+=2)BddTrace(120+word/2,STATUS_SUCCESS,Read(0,0x4000+(OldHead+word)*4),Read(0,0x4000+(OldHead+word+1)*4));
 +       BddTrace(124,STATUS_SUCCESS,Width,Height);
 +       if(!PostOwner){
 +           if(!FirmwarePlane(Read(0,0x4000+OldHead*4)))FAIL;
