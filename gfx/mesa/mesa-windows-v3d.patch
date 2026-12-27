@@ -1,0 +1,100 @@
+diff --git a/src/gallium/auxiliary/meson.build b/src/gallium/auxiliary/meson.build
+index edac06d..4bb700e 100644
+--- a/src/gallium/auxiliary/meson.build
++++ b/src/gallium/auxiliary/meson.build
+@@ -284,7 +284,7 @@ files_libgallium = files(
+   'nir/nir_draw_helpers.h',
+ )
+ 
+-if with_platform_windows 
++if with_platform_windows and with_gallium_st_d3d10umd
+   files_libgallium += files(
+     'gdikmt/gdikmt.h',
+     'gdikmt/gdikmt_d3dkmt.c',
+diff --git a/src/gallium/auxiliary/renderonly/renderonly.h b/src/gallium/auxiliary/renderonly/renderonly.h
+index de22b37..79b5917 100644
+--- a/src/gallium/auxiliary/renderonly/renderonly.h
++++ b/src/gallium/auxiliary/renderonly/renderonly.h
+@@ -105,7 +105,7 @@ renderonly_get_handle(struct renderonly_scanout *scanout,
+       return false;
+ 
+    assert(handle->type == WINSYS_HANDLE_TYPE_KMS);
+-   handle->handle = scanout->handle;
++   handle->handle = (void *)(uintptr_t)scanout->handle;
+    handle->stride = scanout->stride;
+ 
+    return true;
+diff --git a/src/gallium/drivers/v3d/v3d_fence.c b/src/gallium/drivers/v3d/v3d_fence.c
+index 0d5ee83..c6a1711 100644
+--- a/src/gallium/drivers/v3d/v3d_fence.c
++++ b/src/gallium/drivers/v3d/v3d_fence.c
+@@ -35,6 +35,9 @@
+  */
+ #include <fcntl.h>
+ #include <libsync.h>
++#ifdef _WIN32
++#include "pi5_fcntl.h"
++#endif
+ 
+ #include "util/perf/cpu_trace.h"
+ #include "util/u_inlines.h"
+diff --git a/src/gallium/drivers/v3d/v3d_resource.c b/src/gallium/drivers/v3d/v3d_resource.c
+index 33df0d0..1066919 100644
+--- a/src/gallium/drivers/v3d/v3d_resource.c
++++ b/src/gallium/drivers/v3d/v3d_resource.c
+@@ -465,7 +465,12 @@ v3d_resource_get_handle(struct pipe_screen *pscreen,
+ 
+         switch (whandle->type) {
+         case WINSYS_HANDLE_TYPE_SHARED:
+-                return v3d_bo_flink(bo, &whandle->handle);
++                {
++                        uint32_t name = 0;
++                        bool ok = v3d_bo_flink(bo, &name);
++                        whandle->handle = (void *)(uintptr_t)name;
++                        return ok;
++                }
+         case WINSYS_HANDLE_TYPE_KMS:
+                 if (screen->ro) {
+                         if (renderonly_get_handle(rsc->scanout, whandle)) {
+@@ -474,11 +479,14 @@ v3d_resource_get_handle(struct pipe_screen *pscreen,
+                         }
+                         return false;
+                 }
+-                whandle->handle = bo->handle;
++                whandle->handle = (void *)(uintptr_t)bo->handle;
+                 return true;
+         case WINSYS_HANDLE_TYPE_FD:
+-                whandle->handle = v3d_bo_get_dmabuf(bo);
+-                return whandle->handle != -1;
++                {
++                        int fd = v3d_bo_get_dmabuf(bo);
++                        whandle->handle = (void *)(intptr_t)fd;
++                        return fd != -1;
++                }
+         }
+ 
+         return false;
+@@ -889,8 +897,8 @@ v3d_resource_create_with_modifiers(struct pipe_screen *pscreen,
+                         goto fail;
+                 }
+                 assert(handle.type == WINSYS_HANDLE_TYPE_FD);
+-                rsc->bo = v3d_bo_open_dmabuf(screen, handle.handle);
+-                close(handle.handle);
++                rsc->bo = v3d_bo_open_dmabuf(screen, (int)(intptr_t)handle.handle);
++                close((int)(intptr_t)handle.handle);
+ 
+                 if (!rsc->bo)
+                         goto fail;
+@@ -961,10 +969,10 @@ v3d_resource_from_handle(struct pipe_screen *pscreen,
+ 
+         switch (whandle->type) {
+         case WINSYS_HANDLE_TYPE_SHARED:
+-                rsc->bo = v3d_bo_open_name(screen, whandle->handle);
++                rsc->bo = v3d_bo_open_name(screen, (uint32_t)(uintptr_t)whandle->handle);
+                 break;
+         case WINSYS_HANDLE_TYPE_FD:
+-                rsc->bo = v3d_bo_open_dmabuf(screen, whandle->handle);
++                rsc->bo = v3d_bo_open_dmabuf(screen, (int)(intptr_t)whandle->handle);
+                 break;
+         default:
+                 mesa_loge("Attempt to import unsupported handle type %d",
