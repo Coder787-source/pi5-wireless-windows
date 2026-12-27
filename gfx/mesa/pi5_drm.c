@@ -24,6 +24,8 @@ typedef LONG (WINAPI *KmtFn)(void *);
 #define SLAB_PAGES (SLAB_BYTES >> 12)
 #define MAX_SLABS PI5_MESA_BUFFERS
 #define MAX_BOS 65536
+/* The kernel wants at least this much tile memory; Mesa asks for less on small targets. */
+#define TILE_MIN 16384u
 typedef struct { uint32_t kernel, gpu; uint8_t *user; uint32_t pages; uint8_t used[SLAB_PAGES]; } Slab;
 typedef struct { uint32_t gpu, size, slab, page, pages; uint8_t *user; int live; } Bo;
 
@@ -134,6 +136,7 @@ static int create_bo(struct drm_v3d_create_bo *a)
 {
     uint32_t pages = (uint32_t)(((uint64_t)a->size + 4095) >> 12), handle = 1, slab, page;
     if (!pages) { errno = EINVAL; return -1; }
+    if (pages < TILE_MIN >> 12) pages = TILE_MIN >> 12;
     while (handle < MAX_BOS && bos[handle].live) ++handle;
     if (handle == MAX_BOS || place(pages, &slab, &page)) { errno = ENOMEM; return -1; }
     Bo *b = &bos[handle];
@@ -175,7 +178,7 @@ static int submit_cl(const struct drm_v3d_submit_cl *a)
     Pi5MesaEscape p = {0};
     p.Op = Pi5MesaSubmit;
     p.BclStart = a->bcl_start; p.BclEnd = a->bcl_end; p.RclStart = a->rcl_start; p.RclEnd = a->rcl_end;
-    p.TileAllocAddress = a->qma; p.TileAllocBytes = a->qms; p.TileStateAddress = a->qts;
+    p.TileAllocAddress = a->qma; p.TileAllocBytes = a->qms && a->qms < TILE_MIN ? TILE_MIN : a->qms; p.TileStateAddress = a->qts;
     MemoryBarrier();
     ++submits;
     int r = escape(&p);

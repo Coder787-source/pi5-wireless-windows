@@ -98,3 +98,16 @@ index 33df0d0..1066919 100644
                  break;
          default:
                  mesa_loge("Attempt to import unsupported handle type %d",
+diff --git a/src/gallium/drivers/v3d/v3d_screen.c b/src/gallium/drivers/v3d/v3d_screen.c
+index ac7b2bf..8a25409 100644
+--- a/src/gallium/drivers/v3d/v3d_screen.c
++++ b/src/gallium/drivers/v3d/v3d_screen.c
+@@ -792,6 +792,8 @@ v3d_screen_create(int fd, const struct pipe_screen_config *config,
+         screen->ro = ro;
+ 
+         list_inithead(&screen->bo_cache.time_list);
++        /* Zero is not a valid mtx_t on Windows. */
++        (void)mtx_init(&screen->bo_cache.lock, mtx_plain);
+         (void)mtx_init(&screen->bo_handles_mutex, mtx_plain);
+         screen->bo_handles = util_hash_table_create_ptr_keys();
+ 

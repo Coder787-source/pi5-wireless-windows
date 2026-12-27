@@ -1,4 +1,5 @@
 /* Draws one triangle with Mesa's V3D driver and checks the pixels. */
+#include <windows.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -20,10 +21,31 @@ static const driOptionDescription options_list[] = {
 #include "v3d/driinfo_v3d.h"
 };
 
+/* Prints the call chain of a crash as offsets into this program. */
+static LONG WINAPI crashed(EXCEPTION_POINTERS *e)
+{
+    uint8_t *base = (uint8_t *)GetModuleHandleA(NULL);
+    CONTEXT c = *e->ContextRecord;
+    printf("CRASH code %08lx access %llu at address %llx\n", e->ExceptionRecord->ExceptionCode,
+           (unsigned long long)e->ExceptionRecord->ExceptionInformation[0],
+           (unsigned long long)e->ExceptionRecord->ExceptionInformation[1]);
+    for (int i = 0; i < 24 && c.Pc; ++i) {
+        DWORD64 module = 0;
+        PRUNTIME_FUNCTION f = RtlLookupFunctionEntry(c.Pc, &module, NULL);
+        printf("frame %d: %llx %s\n", i, (unsigned long long)(c.Pc - (module ? module : (DWORD64)base)),
+               module == (DWORD64)base ? "exe" : "system");
+        if (!f) { if (c.Pc == c.Lr) break; c.Pc = c.Lr; continue; }
+        void *handler; DWORD64 frame;
+        RtlVirtualUnwind(0, module, c.Pc, f, &c, &handler, &frame, NULL);
+    }
+    fflush(stdout);
+    ExitProcess(3);
+}
 static void say(const char *s) { printf("%s\n", s); fflush(stdout); }
 
 int main(void)
 {
+    SetUnhandledExceptionFilter(crashed);
     int fd = pi5_drm_open();
     if (fd < 0) { printf("FAIL: %s\n", pi5_drm_error()); return 1; }
     say("kernel interface: open");
@@ -92,7 +114,7 @@ int main(void)
 
     union pipe_color_union blue = {{0.0f, 0.0f, 1.0f, 1.0f}};
     pipe->clear(pipe, PIPE_CLEAR_COLOR, ~0u, 0xff, NULL, &blue, 0.0, 0);
-    util_draw_vertex_buffer(pipe, cso, vbuf, 0, MESA_PRIM_TRIANGLES, 2, 3);
+    util_draw_vertex_buffer(pipe, cso, vbuf, 0, MESA_PRIM_TRIANGLES, 3, 2); /* vertices, attributes */
     say("draw: recorded");
     pipe->flush(pipe, NULL, 0);
     say("draw: flushed");
