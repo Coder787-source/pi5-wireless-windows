@@ -1,3 +1,16 @@
+diff --git a/pi5-graphics/display/bdd.hxx b/pi5-graphics/display/bdd.hxx
+index f65f9ec..dd69bf3 100644
+--- a/pi5-graphics/display/bdd.hxx
++++ b/pi5-graphics/display/bdd.hxx
+@@ -11,7 +11,7 @@
+ #define _BDD_HXX_
+ 
+ // Keep header layouts and registered DDI version identical.
+-#define DXGKDDI_INTERFACE_VERSION 0x300E
++#define DXGKDDI_INTERFACE_VERSION 0x5023
+ #define D3D_UMD_INTERFACE_VERSION 0x3004
+ 
+ extern "C"
 diff --git a/pi5-graphics/kmd/driver.cpp b/pi5-graphics/kmd/driver.cpp
 index 8f4724b..eb7bf68 100644
 --- a/pi5-graphics/kmd/driver.cpp
@@ -33,6 +46,17 @@ index 8f4724b..eb7bf68 100644
      d.DxgkDdiAddDevice=Add;d.DxgkDdiStartDevice=Start;d.DxgkDdiStopDevice=Stop;d.DxgkDdiRemoveDevice=Remove;d.DxgkDdiUnload=Unload;d.DxgkDdiResetDevice=ResetDevice;d.DxgkDdiInterruptRoutine=Interrupt;d.DxgkDdiDpcRoutine=Dpc;d.DxgkDdiSetPowerState=Power;d.DxgkDdiQueryAdapterInfo=Query;
      d.DxgkDdiCreateDevice=CreateDevice;d.DxgkDdiDestroyDevice=DestroyDevice;d.DxgkDdiCreateContext=CreateContext;d.DxgkDdiDestroyContext=DestroyContext;
      d.DxgkDdiCreateAllocation=CreateAllocation;d.DxgkDdiDestroyAllocation=DestroyAllocation;d.DxgkDdiOpenAllocation=Open;d.DxgkDdiCloseAllocation=Close;d.DxgkDdiDescribeAllocation=Describe;
+diff --git a/pi5-graphics/kmd/precomp.h b/pi5-graphics/kmd/precomp.h
+index 057e94a..9cf4ab0 100644
+--- a/pi5-graphics/kmd/precomp.h
++++ b/pi5-graphics/kmd/precomp.h
+@@ -1,5 +1,5 @@
+ #pragma once
+-#define DXGKDDI_INTERFACE_VERSION 0x300E
++#define DXGKDDI_INTERFACE_VERSION 0x5023
+ #define D3D_UMD_INTERFACE_VERSION 0x3004
+ #define NOMINMAX
+ extern "C" {
 diff --git a/pi5-graphics/native/abi.h b/pi5-graphics/native/abi.h
 index 61c723a..0082795 100644
 --- a/pi5-graphics/native/abi.h
