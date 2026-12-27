@@ -1,5 +1,5 @@
 diff --git a/pi5-graphics/display/pi5-display-hw.cxx b/pi5-graphics/display/pi5-display-hw.cxx
-index 981295b..8e641d3 100644
+index 981295b..8fd9687 100644
 --- a/pi5-graphics/display/pi5-display-hw.cxx
 +++ b/pi5-graphics/display/pi5-display-hw.cxx
 @@ -48,6 +48,7 @@ NTSTATUS PI5_DISPLAY_HW::FindPostPort(const DXGK_DEVICE_INFO *device,const DXGK_
@@ -34,6 +34,28 @@ index 981295b..8e641d3 100644
      }
      // Validate that the firmware list walk never enters our reserved tail.
      for(ULONG p=OldHead,n=0;;){
+@@ -212,7 +220,20 @@ NTSTATUS PI5_DISPLAY_HW::Start(const DXGK_DEVICE_INFO *device,const DXGKRNL_INTE
+         if(w!=0x20000000&&!(p==OldHead&&FirmwarePlane(w)))FAIL;
+         p+=32;
+     }
+-    for(ULONG i=0;i<10*FramebufferCount();++i){SavedList[i]=Read(0,0x4000+(OwnHead+i)*4);if(SavedList[i]!=0xb0b0b0b0)FAIL;}
++    // Display-list memory survives a warm restart, so our reserved words may
++    // hold an earlier owner's lists. They are saved and put back on handback;
++    // only an output that is scanning out of them right now is a conflict.
++    for(ULONG channel=0;channel<2;++channel){
++        // Raw per-channel reads: Read() would shift these offsets by Port.
++        ULONG control=READ_REGISTER_ULONG(reinterpret_cast<PULONG>(Reg[0]+HvsOffset(0x100+channel*0x40)));
++        ULONG head=READ_REGISTER_ULONG(reinterpret_cast<PULONG>(Reg[0]+HvsOffset(0x110+channel*0x40)))&0xfff;
++        BddTrace(125,STATUS_SUCCESS,control,head);
++        if(channel!=Port && (control&0x80000000u) && head>=OwnHead && head<OwnHead+10*FramebufferCount())FAIL;
++    }
++    for(ULONG i=0,logged=0;i<10*FramebufferCount();++i){
++        SavedList[i]=Read(0,0x4000+(OwnHead+i)*4);
++        if(SavedList[i]!=0xb0b0b0b0 && logged++<4)BddTrace(126,STATUS_SUCCESS,OwnHead+i,SavedList[i]);
++    }
+     for(ULONG i=0;i<PostListWords;++i)PostList[i]=Read(0,0x4000+(OldHead+i)*4);
+     s=OpenMonitor();if(s!=STATUS_SUCCESS)FAIL;
+     SaveNative(&OriginalNative);
 diff --git a/pi5-graphics/kmd/driver.cpp b/pi5-graphics/kmd/driver.cpp
 index 8f4724b..ac8ff81 100644
 --- a/pi5-graphics/kmd/driver.cpp
