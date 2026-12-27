@@ -20,11 +20,14 @@ jobs:
           pip install -q --break-system-packages ziglang==0.17.1 meson ninja mako pyyaml packaging
       - name: Driver-kit headers
         run: |
-          base=https://api.nuget.org/v3-flatcontainer/microsoft.windows.wdk.arm64
-          v=$(curl -sf $base/index.json | python3 -c 'import json,sys; print([v for v in json.load(sys.stdin)["versions"] if v.startswith("10.0.26100.") and "-" not in v][-1])')
-          echo "WDK $v"
-          curl -sfL -o wdk.zip $base/$v/microsoft.windows.wdk.arm64.$v.nupkg
-          unzip -q wdk.zip 'c/Include/*' -d wdk
+          # d3dkmthk.h and friends are in the SDK package, the DDI headers in the WDK one.
+          for id in wdk.arm64 sdk.cpp; do
+            base=https://api.nuget.org/v3-flatcontainer/microsoft.windows.$id
+            v=$(curl -sf $base/index.json | python3 -c 'import json,sys; print([v for v in json.load(sys.stdin)["versions"] if v.startswith("10.0.26100.") and "-" not in v][-1])')
+            echo "$id $v"
+            curl -sfL -o $id.nupkg $base/$v/microsoft.windows.$id.$v.nupkg
+            unzip -q $id.nupkg 'c/Include/*' -d $id
+          done
       - uses: actions/cache@v4
         with:
           path: ~/.cache/zig
@@ -32,7 +35,9 @@ jobs:
           restore-keys: zig-mesa-
       - name: Build
         shell: bash
-        run: sh gfx/mesa/build-d3d10.sh "$(echo "$PWD"/wdk/c/Include/10.0.*)" "$RUNNER_TEMP/mesa" 2>&1 | tee build.log
+        run: |
+          set -o pipefail
+          sh gfx/mesa/build-d3d10.sh "$RUNNER_TEMP/mesa" "$PWD"/wdk.arm64/c/Include/10.0.* "$PWD"/sdk.cpp/c/Include/10.0.* 2>&1 | tee build.log
       - name: Show errors
         if: failure()
         run: grep -E -A4 "error:|^FAILED|undefined symbol" build.log | grep -v _WIN32_WINNT | head -200 || true

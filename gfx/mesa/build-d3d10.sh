@@ -1,11 +1,11 @@
 #!/bin/sh
 # Cross-builds pi5_d3d10.dll and its test for Windows ARM64.
-# usage: build-d3d10.sh WDK_INCLUDE_VERSION_DIR WORK_DIR
+# usage: build-d3d10.sh WORK_DIR KIT_INCLUDE_VERSION_DIR... (WDK, then SDK)
 # Needs: python3 with ziglang, meson, ninja, mako, pyyaml, packaging; flex, bison, git.
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
-wdk=$1
-work=$2
+work=$1
+shift
 mkdir -p "$work/libs" "$work/out"
 work=$(cd "$work" && pwd)
 zig="python3 -m ziglang"
@@ -25,7 +25,7 @@ for f in adler32 compress crc32 deflate infback inffast inflate inftrees trees u
 done
 $zig ar rcs "$work/libs/libz.a" "$work"/zobj/*.obj
 $zig dlltool -m arm64 -d "$here/sync.def" -l "$work/libs/libsynchronization.a"
-python3 "$here/wdk_headers.py" "$wdk" "$mingw" "$work/wdkh"
+python3 "$here/wdk_headers.py" "$mingw" "$work/wdkh" "$@"
 
 sed -e "s|/home/claude/work/mesa/winshim|$work/winshim|g" \
     -e "s|/home/claude/work/mesa/src/include|$work/src/include|g" \
