@@ -138,6 +138,81 @@ index 648761c..4201c08 100644
     __asm("int3");
  #elif defined(_MSC_VER)
     __debugbreak();
+diff --git a/src/gallium/frontends/d3d10umd/YttriumStubs.cpp b/src/gallium/frontends/d3d10umd/YttriumStubs.cpp
+index ae646cf..08e3bf2 100644
+--- a/src/gallium/frontends/d3d10umd/YttriumStubs.cpp
++++ b/src/gallium/frontends/d3d10umd/YttriumStubs.cpp
+@@ -4,6 +4,7 @@
+  */
+ 
+ #include "gallium/winsys/yttrium/gdi/yttrium_gdi_public.h"
++#include "gallium/winsys/yttrium/gdi/yttrium_trace.h"
+ 
+ #include "pipe/p_context.h"
+ #include "util/u_debug.h"
+@@ -264,4 +265,32 @@ yttrium_gdi_user_logf(const char *format, ...)
+    (void)format;
+ }
+ 
++bool
++yttrium_gdi_flush_handoff(struct pipe_context *ctx, const char *label)
++{
++   (void)label;
++   ctx->flush(ctx, NULL, 0);
++   return true;
++}
++
++bool
++yttrium_gdi_take_draw_failure(struct pipe_context *ctx)
++{
++   (void)ctx;
++   return false;
++}
++
++void
++yttrium_trace_logf(uint32_t severity, const char *format, ...)
++{
++   (void)severity;
++   (void)format;
++}
++
++const char *
++yttrium_trace_process_name(void)
++{
++   return "pi5";
++}
++
+ }
+diff --git a/src/gallium/frontends/d3d10umd/meson.build b/src/gallium/frontends/d3d10umd/meson.build
+index 0462ce1..7395e20 100644
+--- a/src/gallium/frontends/d3d10umd/meson.build
++++ b/src/gallium/frontends/d3d10umd/meson.build
+@@ -2,13 +2,6 @@ inc_d3d10umd = include_directories('.')
+ _c_args_d3d10umd = []
+ d3d10umd_files = files(
+   'Adapter.cpp',
+-  'D3D9Adapter.cpp',
+-  'D3D9Common.cpp',
+-  'D3D9Draw.cpp',
+-  'D3D9NineShader.c',
+-  'D3D9Resource.cpp',
+-  'D3D9ShaderTranslate.cpp',
+-  'D3D9State.cpp',
+   'Debug.cpp',
+   'Device.cpp',
+   'Draw.cpp',
+@@ -31,6 +24,11 @@ if cc.get_argument_syntax() == 'gcc'
+   _c_args_d3d10umd += '-Wno-unknown-pragmas'
+ endif
+ 
++# Direct3D 9 is only implemented for Yttrium.
++if with_gallium_yttrium
++  d3d10umd_files += files('D3D9Adapter.cpp', 'D3D9Common.cpp', 'D3D9Draw.cpp', 'D3D9NineShader.c', 'D3D9Resource.cpp', 'D3D9ShaderTranslate.cpp', 'D3D9State.cpp')
++endif
++
+ if not with_gallium_yttrium
+   d3d10umd_files += files('YttriumStubs.cpp')
+ endif
 diff --git a/src/gallium/meson.build b/src/gallium/meson.build
 index d9b9c93..37e5600 100644
 --- a/src/gallium/meson.build

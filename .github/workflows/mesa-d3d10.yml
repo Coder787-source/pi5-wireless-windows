@@ -28,7 +28,7 @@ jobs:
             curl -sfL -o $id.nupkg $base/$v/microsoft.windows.$id.$v.nupkg
             unzip -q $id.nupkg 'c/Include/*' -d $id
           done
-      - uses: actions/cache@v4
+      - uses: actions/cache/restore@v4
         with:
           path: ~/.cache/zig
           key: zig-mesa-${{ github.run_id }}
@@ -38,6 +38,12 @@ jobs:
         run: |
           set -o pipefail
           sh gfx/mesa/build-d3d10.sh "$RUNNER_TEMP/mesa" "$PWD"/wdk.arm64/c/Include/10.0.* "$PWD"/sdk.cpp/c/Include/10.0.* 2>&1 | tee build.log
+      # Kept even when the build fails, so a retry only recompiles what changed.
+      - uses: actions/cache/save@v4
+        if: always()
+        with:
+          path: ~/.cache/zig
+          key: zig-mesa-${{ github.run_id }}
       - name: Show errors
         if: failure()
         run: grep -E -A4 "error:|^FAILED|undefined symbol" build.log | grep -v _WIN32_WINNT | head -200 || true

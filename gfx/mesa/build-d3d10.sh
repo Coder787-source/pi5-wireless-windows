@@ -72,7 +72,7 @@ for name in ("v3d_d3d10", "pi5_drm", "stubs"):
 PY
 
 # Export list, without the 32-bit "@4" decorations.
-{ echo EXPORTS; grep -v '^;' "$work/src/src/gallium/targets/d3d10umd/d3d10.def.in" | sed -n 's/@[0-9]*$//p'; } > "$work/out/pi5_d3d10.def"
+{ echo EXPORTS; grep -v '^;' "$work/src/src/gallium/targets/d3d10umd/d3d10.def.in" | sed -n 's/@[0-9]*$//p' | grep -v '^OpenAdapter$'; } > "$work/out/pi5_d3d10.def"
 cd "$work/build"
 $zig c++ -target aarch64-windows-gnu -shared -o "$work/out/pi5_d3d10.dll" \
     "$work/out/v3d_d3d10.o" "$work/out/pi5_drm.o" "$work/out/stubs.o" "$work/out/pi5_d3d10.def" \
