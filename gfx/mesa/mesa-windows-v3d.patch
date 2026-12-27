@@ -123,6 +123,21 @@ index ac7b2bf..8a25409 100644
          (void)mtx_init(&screen->bo_handles_mutex, mtx_plain);
          screen->bo_handles = util_hash_table_create_ptr_keys();
  
+diff --git a/src/gallium/frontends/d3d10umd/Debug.cpp b/src/gallium/frontends/d3d10umd/Debug.cpp
+index 648761c..4201c08 100644
+--- a/src/gallium/frontends/d3d10umd/Debug.cpp
++++ b/src/gallium/frontends/d3d10umd/Debug.cpp
+@@ -151,7 +151,9 @@ AssertFail(const char *expr,
+    yttrium_gdi_trace_errorf("%s:%u:%s: Assertion `%s' failed.\n",
+                             file, line, function, expr);
+    DebugPrintf("%s:%u:%s: Assertion `%s' failed.\n", file, line, function, expr);
+-#if defined(__GNUC__)
++#if defined(__aarch64__)
++   __builtin_trap();
++#elif defined(__GNUC__)
+    __asm("int3");
+ #elif defined(_MSC_VER)
+    __debugbreak();
 diff --git a/src/gallium/meson.build b/src/gallium/meson.build
 index d9b9c93..37e5600 100644
 --- a/src/gallium/meson.build
