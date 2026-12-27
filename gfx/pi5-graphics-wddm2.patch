@@ -1,0 +1,209 @@
+diff --git a/pi5-graphics/kmd/driver.cpp b/pi5-graphics/kmd/driver.cpp
+index 8f4724b..eb7bf68 100644
+--- a/pi5-graphics/kmd/driver.cpp
++++ b/pi5-graphics/kmd/driver.cpp
+@@ -444,8 +444,9 @@ static NTSTATUS APIENTRY Query(HANDLE h,const DXGKARG_QUERYADAPTERINFO *q){
+ #ifdef PI5_FULL_DISPLAY
+         info.Caps=PI5_ADAPTER_NATIVE_DISPLAY;
+ #endif
++        info.Caps|=PI5_ADAPTER_WDDM2;
+         *static_cast<Pi5AdapterInfo*>(q->pOutputData)=info;return STATUS_SUCCESS;}
+-    if(q->Type==DXGKQAITYPE_DRIVERCAPS){if(q->OutputDataSize<sizeof(DXGK_DRIVERCAPS))return STATUS_BUFFER_TOO_SMALL;auto c=static_cast<DXGK_DRIVERCAPS*>(q->pOutputData);RtlZeroMemory(c,sizeof(*c));c->HighestAcceptableAddress.QuadPart=MAXLONGLONG;c->WDDMVersion=DXGKDDI_WDDMv1_2;c->SupportNonVGA=TRUE;c->SchedulingCaps.MultiEngineAware=1;c->GpuEngineTopology.NbAsymetricProcessingNodes=1;c->PreemptionCaps.GraphicsPreemptionGranularity=D3DKMDT_GRAPHICS_PREEMPTION_DMA_BUFFER_BOUNDARY;c->PreemptionCaps.ComputePreemptionGranularity=D3DKMDT_COMPUTE_PREEMPTION_DMA_BUFFER_BOUNDARY;
++    if(q->Type==DXGKQAITYPE_DRIVERCAPS){if(q->OutputDataSize<sizeof(DXGK_DRIVERCAPS))return STATUS_BUFFER_TOO_SMALL;auto c=static_cast<DXGK_DRIVERCAPS*>(q->pOutputData);RtlZeroMemory(c,sizeof(*c));c->HighestAcceptableAddress.QuadPart=MAXLONGLONG;c->WDDMVersion=DXGKDDI_WDDMv2;c->SupportNonVGA=TRUE;c->SchedulingCaps.MultiEngineAware=1;c->GpuEngineTopology.NbAsymetricProcessingNodes=1;c->PreemptionCaps.GraphicsPreemptionGranularity=D3DKMDT_GRAPHICS_PREEMPTION_DMA_BUFFER_BOUNDARY;c->PreemptionCaps.ComputePreemptionGranularity=D3DKMDT_COMPUTE_PREEMPTION_DMA_BUFFER_BOUNDARY;
+ #ifdef PI5_FULL_DISPLAY
+         c->SchedulingCaps.VSyncPowerSaveAware=1;c->PresentationCaps.DriverSupportsCddDwmInterop=1;c->PresentationCaps.NoScreenToScreenBlt=1;c->PresentationCaps.NoOverlapScreenBlt=1;c->PresentationCaps.AlignmentShift=6;c->PresentationCaps.MaxTextureWidthShift=2;c->PresentationCaps.MaxTextureHeightShift=2;
+         c->FlipCaps.FlipOnVSyncMmIo=a->mmioFlips;c->FlipCaps.FlipOnVSyncWithNoWait=a->asyncFlips||a->mmioFlips;
+@@ -456,6 +457,10 @@ static NTSTATUS APIENTRY Query(HANDLE h,const DXGKARG_QUERYADAPTERINFO *q){
+         if(o->pSegmentDescriptor){auto s=o->pSegmentDescriptor;RtlZeroMemory(s,sizeof(*s));s->CpuTranslatedAddress=a->physical;s->Size=a->memoryBytes;s->Flags.CpuVisible=1;s->Flags.PopulatedFromSystemMemory=1;}return STATUS_SUCCESS;}
+     return STATUS_NOT_SUPPORTED;
+ }
++// WDDM 2.0 physical mode: one 3D node, no GPU virtual addressing (patch lists stay).
++static NTSTATUS APIENTRY NodeMetadata(const HANDLE,UINT node,DXGKARG_GETNODEMETADATA *m){
++    if((node&0xffff)!=0||!m)return STATUS_INVALID_PARAMETER;RtlZeroMemory(m,sizeof(*m));m->EngineType=DXGK_ENGINE_TYPE_3D;return Pi5Trace(21,STATUS_SUCCESS);
++}
+ static NTSTATUS APIENTRY CreateDevice(HANDLE h,DXGKARG_CREATEDEVICE *a){auto d=static_cast<Device*>(Allocate(sizeof(Device)));if(!d)return STATUS_INSUFFICIENT_RESOURCES;d->adapter=static_cast<Adapter*>(h);d->runtime=a->hDevice;a->hDevice=d;return Pi5Trace(30,STATUS_SUCCESS);}
+ static NTSTATUS APIENTRY DestroyDevice(HANDLE h){Free(h);return Pi5Trace(31,STATUS_SUCCESS);}
+ static NTSTATUS APIENTRY CreateContext(HANDLE h,DXGKARG_CREATECONTEXT *a){if(a->NodeOrdinal||a->EngineAffinity!=1)return STATUS_INVALID_PARAMETER;auto c=static_cast<Context*>(Allocate(sizeof(Context)));if(!c)return STATUS_INSUFFICIENT_RESOURCES;c->device=static_cast<Device*>(h);ExInitializeFastMutex(&c->validationLock);a->hContext=c;a->ContextInfo={};a->ContextInfo.DmaBufferSize=PI5_UMD_COMMAND_BYTES;a->ContextInfo.DmaBufferPrivateDataSize=sizeof(Dma);a->ContextInfo.AllocationListSize=a->Flags.GdiContext?256:32;a->ContextInfo.PatchLocationListSize=32;return Pi5Trace(32,STATUS_SUCCESS,a->Flags.Value);}
+@@ -610,7 +615,7 @@ static NTSTATUS APIENTRY SchedulerEscape(HANDLE h,const DXGKARG_ESCAPE*e){
+ #include "display.inc"
+ #endif
+ extern "C" NTSTATUS DriverEntry(DRIVER_OBJECT *driver,UNICODE_STRING *registry){
+-    DRIVER_INITIALIZATION_DATA d={};d.Version=DXGKDDI_INTERFACE_VERSION_WIN8;
++    DRIVER_INITIALIZATION_DATA d={};d.Version=DXGKDDI_INTERFACE_VERSION_WDDM2_0;d.DxgkDdiGetNodeMetadata=NodeMetadata;
+     d.DxgkDdiAddDevice=Add;d.DxgkDdiStartDevice=Start;d.DxgkDdiStopDevice=Stop;d.DxgkDdiRemoveDevice=Remove;d.DxgkDdiUnload=Unload;d.DxgkDdiResetDevice=ResetDevice;d.DxgkDdiInterruptRoutine=Interrupt;d.DxgkDdiDpcRoutine=Dpc;d.DxgkDdiSetPowerState=Power;d.DxgkDdiQueryAdapterInfo=Query;
+     d.DxgkDdiCreateDevice=CreateDevice;d.DxgkDdiDestroyDevice=DestroyDevice;d.DxgkDdiCreateContext=CreateContext;d.DxgkDdiDestroyContext=DestroyContext;
+     d.DxgkDdiCreateAllocation=CreateAllocation;d.DxgkDdiDestroyAllocation=DestroyAllocation;d.DxgkDdiOpenAllocation=Open;d.DxgkDdiCloseAllocation=Close;d.DxgkDdiDescribeAllocation=Describe;
+diff --git a/pi5-graphics/native/abi.h b/pi5-graphics/native/abi.h
+index 61c723a..0082795 100644
+--- a/pi5-graphics/native/abi.h
++++ b/pi5-graphics/native/abi.h
+@@ -23,6 +23,7 @@
+ #define PI5_UMD_COMMAND_BYTES (256u*1024u)
+ #define PI5_UMD_RESOURCE_BYTES (64u*1024u*1024u)
+ #define PI5_ADAPTER_NATIVE_DISPLAY 1u
++#define PI5_ADAPTER_WDDM2 2u
+ #define PI5_RESOURCE_DISPLAYABLE 0x20000u
+ #define PI5_ALLOCATION_GPU_ONLY 1u
+ struct Pi5AdapterInfo {uint32_t Magic,Version,V3dVersion,Caps;};
+diff --git a/pi5-graphics/native/umd.cpp b/pi5-graphics/native/umd.cpp
+index c4537ad..df53aa9 100644
+--- a/pi5-graphics/native/umd.cpp
++++ b/pi5-graphics/native/umd.cpp
+@@ -90,6 +90,39 @@ void Device::Error(HRESULT hr,const char*where){
+     if(hr!=DXGI_DDI_ERR_WASSTILLDRAWING)failure=hr;
+     user.pfnSetErrorCb(core,hr);
+ }
++static bool Reached(const volatile UINT64*fence,UINT64 value,bool wait){
++    if(*fence>=value)return true;if(!wait)return false;
++    ULONGLONG start=GetTickCount64();
++    for(UINT spin=0;*fence<value;++spin){if(spin>64)Sleep(spin>4096?1:0);if(GetTickCount64()-start>5000)throw ErrorCode{D3DDDIERR_DEVICEREMOVED};}
++    return true;
++}
++HRESULT Device::InitResidency(){
++    if(!kernel.pfnCreatePagingQueueCb||!kernel.pfnDestroyPagingQueueCb||!kernel.pfnMakeResidentCb||!kernel.pfnCreateSynchronizationObject2Cb||
++       !kernel.pfnDestroySynchronizationObjectCb||!kernel.pfnSignalSynchronizationObjectFromGpuCb){LogCritical("Pi5D3D: WDDM 2 callbacks missing\n");return E_NOINTERFACE;}
++    D3DDDICB_CREATEPAGINGQUEUE q={};q.Priority=D3DDDI_PAGINGQUEUE_PRIORITY_NORMAL;
++    HRESULT hr=kernel.pfnCreatePagingQueueCb(runtime.handle,&q);if(FAILED(hr)){LogCritical("Pi5D3D paging queue %08lx\n",hr);return hr;}
++    pagingQueue=q.hPagingQueue;pagingFence=static_cast<const volatile UINT64*>(q.FenceValueCPUVirtualAddress);
++    D3DDDICB_CREATESYNCHRONIZATIONOBJECT2 s={};s.Info.Type=D3DDDI_MONITORED_FENCE;
++    hr=kernel.pfnCreateSynchronizationObject2Cb(runtime.handle,&s);if(FAILED(hr)){LogCritical("Pi5D3D fence %08lx\n",hr);return hr;}
++    fence=s.hSyncObject;fenceValue=static_cast<const volatile UINT64*>(s.Info.MonitoredFence.FenceValueCPUVirtualAddress);
++    wddm2=true;return S_OK;
++}
++void Device::CloseResidency(){
++    if(fence){D3DDDICB_DESTROYSYNCHRONIZATIONOBJECT d={};d.hSyncObject=fence;kernel.pfnDestroySynchronizationObjectCb(runtime.handle,&d);fence=0;}
++    if(pagingQueue){D3DDDI_DESTROYPAGINGQUEUE d={};d.hPagingQueue=pagingQueue;kernel.pfnDestroyPagingQueueCb(runtime.handle,&d);pagingQueue=0;}
++}
++void Device::MakeResident(D3DKMT_HANDLE allocation){
++    if(!wddm2)return;
++    D3DDDI_MAKERESIDENT m={};m.hPagingQueue=pagingQueue;m.NumAllocations=1;m.AllocationList=&allocation;
++    HRESULT hr=kernel.pfnMakeResidentCb(runtime.handle,&m);
++    if(hr==E_PENDING){Reached(pagingFence,m.PagingFenceValue,true);return;}
++    if(FAILED(hr)){LogCritical("Pi5D3D MakeResident %08lx allocation=%x\n",hr,allocation);Check(hr);}
++}
++HRESULT Device::Allocate(D3DDDICB_ALLOCATE *request){
++    HRESULT hr=kernel.pfnAllocateCb(runtime.handle,request);
++    if(SUCCEEDED(hr))MakeResident(request->pAllocationInfo->hAllocation);
++    return hr;
++}
+ void *Device::Lock(Resource*r,D3D10_DDI_MAP mode,UINT flags){
+     Require(r&&r->allocation&&!r->mapped);
+     FlushReference(r,mode!=D3D10_DDI_MAP_READ);
+@@ -101,6 +134,11 @@ void *Device::Lock(Resource*r,D3D10_DDI_MAP mode,UINT flags){
+     // VidMm can reuse retired discard instances without reporting allocation busy.
+     a.Flags.NoExistingReference=a.Flags.Discard;
+     a.Flags.DonotWait=(flags&D3D10_DDI_MAP_FLAG_DONOTWAIT)!=0;
++    if(wddm2){
++        // Nothing else tracks our GPU work now, and renaming would be ours to do: wait instead.
++        a.Flags.Discard=0;a.Flags.NoExistingReference=0;
++        if(mode!=D3D10_DDI_MAP_WRITE_NOOVERWRITE&&!Reached(fenceValue,fenceNext,!(flags&D3D10_DDI_MAP_FLAG_DONOTWAIT)))throw ErrorCode{DXGI_DDI_ERR_WASSTILLDRAWING};
++    }
+     HRESULT hr=kernel.pfnLockCb(runtime.handle,&a);if(hr==D3DDDIERR_WASSTILLDRAWING)hr=DXGI_DDI_ERR_WASSTILLDRAWING;
+     if(FAILED(hr)&&hr!=DXGI_DDI_ERR_WASSTILLDRAWING)LogCritical("Pi5D3D lock hr=%08lx allocation=%x flags=%x misc=%x size=%ux%u\n",hr,r->allocation,a.Flags.Value,r->info.MiscFlags,r->info.Width,r->info.Height);
+     Check(hr);Require(a.pData!=nullptr,E_FAIL);
+@@ -119,6 +157,7 @@ void Device::SubmitImmediate(const void *data,UINT bytes,Resource **resources,UI
+     if(FAILED(hr)){auto h=static_cast<const Pi5CommandHeader*>(data);LogCritical("Pi5D3D render callback hr=%08lx operation=%u bytes=%u allocations=%u\n",hr,h->Operation,bytes,count);
+         for(UINT i=0;i<count;++i)LogCritical("  allocation %u handle=%x dim=%u %ux%u levels=%u bytes=%u\n",i,resources[i]->allocation,resources[i]->info.Dimension,resources[i]->info.Width,resources[i]->info.Height,resources[i]->info.Levels,resources[i]->info.Bytes);}
+     Check(hr);
++    if(wddm2){UINT64 value=++fenceNext;D3DDDICB_SIGNALSYNCHRONIZATIONOBJECTFROMGPU s={};s.hContext=context.hContext;s.ObjectCount=1;s.ObjectHandleArray=&fence;s.MonitoredFenceValueArray=&value;Check(kernel.pfnSignalSynchronizationObjectFromGpuCb(runtime.handle,&s));}
+     context.pCommandBuffer=a.pNewCommandBuffer;context.CommandBufferSize=a.NewCommandBufferSize;
+     context.pAllocationList=a.pNewAllocationList;context.AllocationListSize=a.NewAllocationListSize;
+     context.pPatchLocationList=a.pNewPatchLocationList;context.PatchLocationListSize=a.NewPatchLocationListSize;
+@@ -138,7 +177,7 @@ void Device::FlushBatch(){
+     // the freshly renamed instance populated below, including every child offset.
+     auto scratch=&vertexScratch;
+     if(!scratch->allocation){D3DDDI_ALLOCATIONINFO info={};info.pPrivateDriverData=&scratch->info;info.PrivateDriverDataSize=sizeof(scratch->info);
+-        D3DDDICB_ALLOCATE request={};request.NumAllocations=1;request.pAllocationInfo=&info;Check(kernel.pfnAllocateCb(runtime.handle,&request));scratch->allocation=info.hAllocation;Require(scratch->allocation!=0,E_FAIL);}
++        D3DDDICB_ALLOCATE request={};request.NumAllocations=1;request.pAllocationInfo=&info;Check(Allocate(&request));scratch->allocation=info.hAllocation;Require(scratch->allocation!=0,E_FAIL);}
+     auto mapped=Lock(scratch,D3D10_DDI_MAP_WRITE_DISCARD);memcpy(mapped,vertexData.data(),vertexData.size());Unlock(scratch);
+     header.Header=Header(Pi5DrawBatch,static_cast<UINT>(bytes.size()));memcpy(bytes.data(),&header,sizeof(header));
+     if(header.Count==1){const auto&e=header.Entries[0];Resource*local[PI5_MAX_ALLOCATIONS]={};for(UINT i=0;i<e.Count;++i)local[i]=resources[e.References[i]];
+@@ -152,7 +191,7 @@ void Device::Submit(const void*data,UINT bytes,Resource**resources,UINT count){
+     // A single maximum-size draw can still use the original unwrapped ABI.
+     if(bytes>PI5_UMD_COMMAND_BYTES-sizeof(Pi5BatchCommand)){
+         FlushBatch();auto scratch=&vertexScratch;
+-        if(!scratch->allocation){D3DDDI_ALLOCATIONINFO info={};info.pPrivateDriverData=&scratch->info;info.PrivateDriverDataSize=sizeof(scratch->info);D3DDDICB_ALLOCATE a={};a.NumAllocations=1;a.pAllocationInfo=&info;Check(kernel.pfnAllocateCb(runtime.handle,&a));scratch->allocation=info.hAllocation;}
++        if(!scratch->allocation){D3DDDI_ALLOCATIONINFO info={};info.pPrivateDriverData=&scratch->info;info.PrivateDriverDataSize=sizeof(scratch->info);D3DDDICB_ALLOCATE a={};a.NumAllocations=1;a.pAllocationInfo=&info;Check(Allocate(&a));scratch->allocation=info.hAllocation;}
+         auto mapped=Lock(scratch,D3D10_DDI_MAP_WRITE_DISCARD);memcpy(mapped,gatheredVertices.data(),gatheredVertices.size());Unlock(scratch);SubmitImmediate(data,bytes,resources,count);return;
+     }
+     size_t newReferences=0;for(UINT i=2;i<count;++i){bool found=false;for(size_t j=2;j<batchResources.size();++j)if(batchResources[j]->allocation==resources[i]->allocation){found=true;break;}if(!found)++newReferences;}
+@@ -193,6 +232,7 @@ static void APIENTRY OpenResource(D3D10DDI_HDEVICE h,const D3D10DDIARG_OPENRESOU
+         const auto&allocation=a->pOpenAllocationInfo[0];Require(allocation.hAllocation&&allocation.pPrivateDriverData&&allocation.PrivateDriverDataSize==sizeof(Pi5AllocationInfo));
+         Pi5AllocationInfo info;memcpy(&info,allocation.pPrivateDriverData,sizeof(info));Require(ValidateAllocation(info)&&!memcmp(&info,a->pPrivateDriverData,sizeof(info))&&info.Dimension==D3D10DDIRESOURCE_TEXTURE2D);
+         r->allocation=allocation.hAllocation;r->kernelResource=a->hKMResource.handle;r->runtime=runtime;r->info=info;
++        Get(h)->MakeResident(r->allocation);
+         Log("Pi5D3D opened shared allocation=%x resource=%x %ux%u\n",r->allocation,r->kernelResource,info.Width,info.Height);
+     });
+ }
+@@ -213,7 +253,7 @@ static Resource *UploadScratch(Device*d,UINT width,UINT height,UINT format){
+     if(!r->allocation){UINT pitch=(width*4+63)&~63u,bytes=(pitch*height+4095)&~4095u;
+         r->info={PI5_UMD_ABI,bytes,width,height,pitch,format,0,D3D10DDIRESOURCE_TEXTURE2D};Require(ValidateAllocation(r->info));
+         D3DDDI_ALLOCATIONINFO info={};info.pPrivateDriverData=&r->info;info.PrivateDriverDataSize=sizeof(r->info);
+-        D3DDDICB_ALLOCATE a={};a.NumAllocations=1;a.pAllocationInfo=&info;Check(d->kernel.pfnAllocateCb(d->runtime.handle,&a));r->allocation=info.hAllocation;Require(r->allocation!=0,E_FAIL);
++        D3DDDICB_ALLOCATE a={};a.NumAllocations=1;a.pAllocationInfo=&info;Check(d->Allocate(&a));r->allocation=info.hAllocation;Require(r->allocation!=0,E_FAIL);
+     }
+     return r;
+ }
+@@ -275,7 +315,7 @@ static void APIENTRY CreateResource(D3D10DDI_HDEVICE h,const D3D10DDIARG_CREATER
+         D3DDDI_ALLOCATIONINFO allocation={};allocation.pPrivateDriverData=&r->info;allocation.PrivateDriverDataSize=sizeof(r->info);
+         if(a->pPrimaryDesc){allocation.Flags.Primary=1;allocation.VidPnSourceId=a->pPrimaryDesc->VidPnSourceId;}
+         D3DDDICB_ALLOCATE request={};request.hResource=runtime.handle;request.NumAllocations=1;request.pAllocationInfo=&allocation;request.pPrivateDriverData=&r->info;request.PrivateDriverDataSize=sizeof(r->info);
+-        HRESULT allocated=Get(h)->kernel.pfnAllocateCb(Get(h)->runtime.handle,&request);
++        HRESULT allocated=Get(h)->Allocate(&request);
+         Log("Pi5D3D Allocate hr=%08lx allocation=%x resource=%x %ux%u pitch=%u initial=%p data=%p\n",allocated,allocation.hAllocation,request.hKMResource,width,height,pitch,a->pInitialDataUP,a->pInitialDataUP?a->pInitialDataUP[0].pSysMem:nullptr);
+         Check(allocated);r->allocation=allocation.hAllocation;r->kernelResource=request.hKMResource;r->primary=a->pPrimaryDesc!=nullptr;Require(r->allocation!=0,E_FAIL);
+         if(a->pInitialDataUP)for(UINT i=0;i<a->MipLevels;++i)if(a->pInitialDataUP[i].pSysMem)Update(Get(h),r,i,nullptr,a->pInitialDataUP[i].pSysMem,a->pInitialDataUP[i].SysMemPitch);
+@@ -662,7 +702,7 @@ static void APIENTRY CreateQuery(D3D10DDI_HDEVICE h,const D3D10DDIARG_CREATEQUER
+     auto q=new(out.pDrvPrivate)EventQuery;auto d=Get(h);
+     Guard(d,"CreateQuery",[&]{Require(a&&a->Query==D3D10DDI_QUERY_EVENT&&!a->MiscFlags,DXGI_DDI_ERR_UNSUPPORTED);
+         q->marker.info={PI5_UMD_ABI,4096,1,1,64,28,0,D3D10DDIRESOURCE_TEXTURE2D};D3DDDI_ALLOCATIONINFO info={};info.pPrivateDriverData=&q->marker.info;info.PrivateDriverDataSize=sizeof(q->marker.info);
+-        D3DDDICB_ALLOCATE request={};request.NumAllocations=1;request.pAllocationInfo=&info;Check(d->kernel.pfnAllocateCb(d->runtime.handle,&request));q->marker.allocation=info.hAllocation;Require(info.hAllocation!=0,E_FAIL);
++        D3DDDICB_ALLOCATE request={};request.NumAllocations=1;request.pAllocationInfo=&info;Check(d->Allocate(&request));q->marker.allocation=info.hAllocation;Require(info.hAllocation!=0,E_FAIL);
+     });
+ }
+ static void APIENTRY EndQuery(D3D10DDI_HDEVICE h,D3D10DDI_HQUERY query){auto d=Get(h);auto q=static_cast<EventQuery*>(query.pDrvPrivate);
+@@ -687,7 +727,7 @@ static void APIENTRY SetDepth(D3D10DDI_HDEVICE h,D3D10DDI_HDEPTHSTENCILSTATE sta
+ static void APIENTRY SetRaster(D3D10DDI_HDEVICE h,D3D10DDI_HRASTERIZERSTATE state){Get(h)->raster=static_cast<const D3D10_DDI_RASTERIZER_DESC*>(state.pDrvPrivate);}
+ template<unsigned Stage> static void APIENTRY SetSamplers(D3D10DDI_HDEVICE h,UINT first,UINT count,const D3D10DDI_HSAMPLER *samplers){Guard(Get(h),"SetSamplers",[&]{Require(first<=16&&count<=16-first);for(UINT i=0;i<count;++i)Get(h)->samplers[Stage][first+i]=static_cast<const D3D10_DDI_SAMPLER_DESC*>(samplers[i].pDrvPrivate);});}
+ static void APIENTRY CounterInfo(D3D10DDI_HDEVICE,D3D10DDI_COUNTER_INFO *info){*info={};}
+-static void APIENTRY DestroyDevice(D3D10DDI_HDEVICE h){auto d=Get(h);Guard(d,"DestroyDevice flush",[&]{d->FlushBatch();});for(auto r:{&d->vertexScratch,&d->uploadScratch})if(r->allocation){D3DDDICB_DEALLOCATE a={};a.NumAllocations=1;a.HandleList=&r->allocation;HRESULT hr=d->kernel.pfnDeallocateCb(d->runtime.handle,&a);if(FAILED(hr))d->Error(hr,"Destroy scratch allocation");}if(d->context.hContext){D3DDDICB_DESTROYCONTEXT a={};a.hContext=d->context.hContext;HRESULT hr=d->kernel.pfnDestroyContextCb(d->runtime.handle,&a);if(FAILED(hr))d->Error(hr,"DestroyContext");}FlushLog();d->~Device();}
++static void APIENTRY DestroyDevice(D3D10DDI_HDEVICE h){auto d=Get(h);Guard(d,"DestroyDevice flush",[&]{d->FlushBatch();});for(auto r:{&d->vertexScratch,&d->uploadScratch})if(r->allocation){D3DDDICB_DEALLOCATE a={};a.NumAllocations=1;a.HandleList=&r->allocation;HRESULT hr=d->kernel.pfnDeallocateCb(d->runtime.handle,&a);if(FAILED(hr))d->Error(hr,"Destroy scratch allocation");}if(d->context.hContext){D3DDDICB_DESTROYCONTEXT a={};a.hContext=d->context.hContext;HRESULT hr=d->kernel.pfnDestroyContextCb(d->runtime.handle,&a);if(FAILED(hr))d->Error(hr,"DestroyContext");}d->CloseResidency();FlushLog();d->~Device();}
+ static void APIENTRY CheckFormat(D3D10DDI_HDEVICE,DXGI_FORMAT format,UINT*out){*out=ColorFormat(format)?(D3D10_DDI_FORMAT_SUPPORT_RENDERTARGET|D3D10_DDI_FORMAT_SUPPORT_SHADER_SAMPLE|D3D10_DDI_FORMAT_SUPPORT_BLENDABLE):0;}
+ static void APIENTRY Multisample(D3D10DDI_HDEVICE,DXGI_FORMAT format,UINT count,UINT*out){*out=ColorFormat(format)&&count==1?1:0;}
+ template<class Function,unsigned Id> struct Unsupported;
+@@ -766,6 +806,7 @@ static HRESULT APIENTRY CreateDevice(D3D10DDI_HADAPTER adapter,D3D10DDIARG_CREAT
+     if(!d->kernel.pfnCreateContextCb||!d->kernel.pfnDestroyContextCb||!d->kernel.pfnAllocateCb||!d->kernel.pfnDeallocateCb||!d->kernel.pfnLockCb||!d->kernel.pfnUnlockCb||!d->kernel.pfnRenderCb||!d->user.pfnSetErrorCb){d->~Device();return E_INVALIDARG;}
+     d->context.EngineAffinity=1;HRESULT hr=d->kernel.pfnCreateContextCb(d->runtime.handle,&d->context);
+     if(FAILED(hr)){d->~Device();return hr;}
++    if(static_cast<Adapter*>(adapter.pDrvPrivate)->info.Caps&PI5_ADAPTER_WDDM2){hr=d->InitResidency();if(FAILED(hr)){d->CloseResidency();d->~Device();return hr;}}
+     SetDeviceFunctions(a->pDeviceFuncs);
+     if(a->DXGIBaseDDI.pDXGIDDIBaseFunctions){auto f=a->DXGIBaseDDI.pDXGIDDIBaseFunctions;*f={};f->pfnPresent=Present;f->pfnGetGammaCaps=UnsupportedDxgi<DXGI_DDI_ARG_GET_GAMMA_CONTROL_CAPS>;f->pfnSetDisplayMode=DisplayMode;f->pfnSetResourcePriority=Priority;f->pfnQueryResourceResidency=Residency;f->pfnRotateResourceIdentities=RotateResources;f->pfnBlt=UnsupportedDxgi<DXGI_DDI_ARG_BLT>;}
+     if(a->Interface==D3D10_0_7_DDI_INTERFACE_VERSION&&a->DXGIBaseDDI.pDXGIDDIBaseFunctions2)a->DXGIBaseDDI.pDXGIDDIBaseFunctions2->pfnResolveSharedResource=ResolveShared;
+diff --git a/pi5-graphics/native/umd.h b/pi5-graphics/native/umd.h
+index d7f5b2f..347cdd3 100644
+--- a/pi5-graphics/native/umd.h
++++ b/pi5-graphics/native/umd.h
+@@ -1,6 +1,6 @@
+ #pragma once
+ #define NOMINMAX
+-#define D3D_UMD_INTERFACE_VERSION 0x3004
++#define D3D_UMD_INTERFACE_VERSION 0x5002
+ #include <windows.h>
+ #include <d3d10umddi.h>
+ #include <type_traits>
+@@ -47,6 +47,15 @@ struct Device {
+     D3DDDICB_CREATECONTEXT context={};
+     HRESULT failure=S_OK;
+     bool nativeDisplay=false;
++    // WDDM 2.0: the driver keeps its own memory resident and waits for its own GPU work.
++    bool wddm2=false;
++    D3DKMT_HANDLE pagingQueue=0,fence=0;
++    const volatile UINT64 *pagingFence=nullptr,*fenceValue=nullptr;
++    UINT64 fenceNext=0;
++    HRESULT InitResidency();
++    void CloseResidency();
++    void MakeResident(D3DKMT_HANDLE allocation);
++    HRESULT Allocate(D3DDDICB_ALLOCATE *request);
+     Program *vs=nullptr,*ps=nullptr;
+     Resource *constants[2][14]={};
+     VertexBinding vertices[32];

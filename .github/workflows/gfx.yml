@@ -26,6 +26,8 @@ jobs:
           if ($LASTEXITCODE) { throw 'checkout failed' }
           git -C upstream apply --verbose --ignore-whitespace "$env:GITHUB_WORKSPACE\gfx\pi5-graphics-c1.patch"
           if ($LASTEXITCODE) { throw 'patch failed' }
+          git -C upstream apply --verbose --ignore-whitespace "$env:GITHUB_WORKSPACE\gfx\pi5-graphics-wddm2.patch"
+          if ($LASTEXITCODE) { throw 'WDDM 2 patch failed' }
       - name: Build and test-sign
         run: |
           $cert = New-SelfSignedCertificate -Type CodeSigningCert -Subject 'CN=Pi 5 graphics test build' `
@@ -35,7 +37,7 @@ jobs:
           Remove-Item "Cert:\CurrentUser\My\$($cert.Thumbprint)" -DeleteKey
       - uses: actions/upload-artifact@v4
         with:
-          name: pi5-graphics-c1
+          name: pi5-graphics-wddm2
           if-no-files-found: error
           path: |
             out
