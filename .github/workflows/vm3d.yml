@@ -1,0 +1,74 @@
+# Builds the 3D driver for Windows 11 ARM64 running in a VM on the Pi 5, from source.
+# The signing key exists only on the runner.
+name: Build VM 3D driver
+on:
+  workflow_dispatch:
+  push:
+    branches: [wifi-fix]
+    paths: ["vm3d/**", ".github/workflows/vm3d.yml"]
+permissions:
+  contents: read
+env:
+  LLVM_MINGW: llvm-mingw-20261006-ucrt-ubuntu-22.04-x86_64
+  WDK_VERSION: 10.0.26100.6584
+jobs:
+  vm3d:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ninja-build glslang-tools bison flex osslsigncode >/dev/null
+          pipx install meson==1.9.1
+          pip install --break-system-packages -q mako pyyaml packaging
+      - name: Lay out the source tree
+        run: |
+          set -euo pipefail
+          W="$GITHUB_WORKSPACE/build"; mkdir -p "$W/src" "$W/toolchain"
+          cp -r vm3d/scripts "$W/scripts"; chmod +x "$W"/scripts/*.sh
+          get() { git init -q "$W/src/$1"; git -C "$W/src/$1" fetch -q --depth 1 "https://github.com/$2" "$3"
+                  git -C "$W/src/$1" -c core.autocrlf=false checkout -q FETCH_HEAD; git -C "$W/src/$1" log -1 --format="$1 %H"; }
+          get yttrium-virtio-gpu arehnman/yttrium-virtio-gpu e9917ae$(git ls-remote https://github.com/arehnman/yttrium-virtio-gpu | grep -o '^e9917ae[0-9a-f]*' | head -1 | cut -c8-)
+          get virtio-win-mesa arehnman/virtio-win-mesa 76c095bbbd875fda21e55c69d9e1eed56980d956
+          get generate-cat-file LINBIT/generate-cat-file $(git ls-remote https://github.com/LINBIT/generate-cat-file | grep -o '^65ebf4d[0-9a-f]*' | head -1)
+          git -C "$W/src/yttrium-virtio-gpu" apply --ignore-whitespace "$GITHUB_WORKSPACE/vm3d/patches/yttrium-virtio-gpu.patch"
+          git -C "$W/src/virtio-win-mesa" apply --ignore-whitespace "$GITHUB_WORKSPACE/vm3d/patches/virtio-win-mesa.patch"
+          sed -i 's/^\(\s*\)char c;$/\1int c;/' "$W/src/generate-cat-file/generate-cat-file.c"
+      - name: Compiler and Microsoft headers
+        run: |
+          set -euo pipefail
+          T="$GITHUB_WORKSPACE/build/toolchain"; cd "$T"
+          curl -fsSL --retry 3 -o llvm.tar.xz "https://github.com/mstorsjo/llvm-mingw/releases/download/20261006/$LLVM_MINGW.tar.xz"
+          sha256sum llvm.tar.xz
+          tar -xJf llvm.tar.xz; mv "$LLVM_MINGW" llvm-mingw
+          for p in "microsoft.windows.wdk.arm64 wdk-arm64" "microsoft.windows.sdk.cpp sdk-cpp"; do
+            set -- $p
+            curl -fsSL --retry 3 -o "$1.nupkg" "https://api.nuget.org/v3-flatcontainer/$1/$WDK_VERSION/$1.$WDK_VERSION.nupkg"
+            sha256sum "$1.nupkg"
+            unzip -q "$1.nupkg" -d "$2"
+          done
+          python3 ../scripts/prepare-winddk.py ../src/virtio-win-mesa microsoft.windows.wdk.arm64.nupkg microsoft.windows.sdk.cpp.nupkg
+      - name: Build
+        working-directory: build
+        run: |
+          set -euo pipefail
+          make -s -C src/generate-cat-file generate-cat-file strip-pe-image
+          ./scripts/build_kmd_arm64.sh
+          (cd src/virtio-win-mesa && meson subprojects download DirectX-Headers)
+          ./scripts/build_mesa.sh
+          ./scripts/build_mesa_arm64ec.sh
+          python3 scripts/link_arm64x.py
+      - name: Sign and package
+        working-directory: build
+        run: |
+          set -euo pipefail
+          ./scripts/gen_test_cert.sh
+          python3 scripts/package_and_sign_arm64.py
+          rm -rf signing
+          (cd out/package-arm64 && find . -type f | sort | xargs sha256sum)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: vm3d-driver
+          if-no-files-found: error
+          path: build/out/package-arm64
