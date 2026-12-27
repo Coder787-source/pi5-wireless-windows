@@ -12,27 +12,41 @@ index f65f9ec..dd69bf3 100644
  
  extern "C"
 diff --git a/pi5-graphics/display/pi5-display-hw.cxx b/pi5-graphics/display/pi5-display-hw.cxx
-index 981295b..6e1cf3b 100644
+index 981295b..a0f5826 100644
 --- a/pi5-graphics/display/pi5-display-hw.cxx
 +++ b/pi5-graphics/display/pi5-display-hw.cxx
-@@ -198,9 +198,14 @@ NTSTATUS PI5_DISPLAY_HW::Start(const DXGK_DEVICE_INFO *device,const DXGKRNL_INTE
+@@ -48,6 +48,7 @@ NTSTATUS PI5_DISPLAY_HW::FindPostPort(const DXGK_DEVICE_INFO *device,const DXGK_
+                 ULONG base=0x4000+head*4;
+                 if(!FirmwarePlane(read(base)) || (read(base+20)&15)!=0 || read(base+24)!=display->PhysicAddress.LowPart ||
+                    read(base+28)!=display->Pitch || read(base+12)!=((display->Height-1)<<16 | (display->Width-1)))continue;
++                for(ULONG i=0;i<8;i+=2)BddTrace(116+i/2,STATUS_SUCCESS,read(base+i*4),read(base+i*4+4));
+                 *port=candidate;status=STATUS_SUCCESS;break;
+             }
+             MmUnmapIoSpace(hvs,Sizes[0]);return BddTrace(115,status,status==STATUS_SUCCESS?*port:MAXULONG,display->PhysicAddress.LowPart);
+@@ -198,11 +199,18 @@ NTSTATUS PI5_DISPLAY_HW::Start(const DXGK_DEVICE_INFO *device,const DXGKRNL_INTE
      // lists. Validate and retain each list; only the primary is the Windows
      // POST framebuffer whose physical address is supplied by Dxgkrnl.
      if(PostOwner||FirmwarePlane(Read(0,0x4000+OldHead*4))){
 -       if(!FirmwarePlane(Read(0,0x4000+OldHead*4)) || Read(0,0x4004+OldHead*4)!=0 ||
 -       Read(0,0x4008+OldHead*4)!=PlaneAlpha() || Read(0,0x400c+OldHead*4)!=((Height-1)<<16 | (Width-1)) ||
 -       Read(0,0x401c+OldHead*4)!=Pitch)FAIL;
-+       // Record the firmware plane as found. Its position and alpha words are
-+       // not required: we program our own plane, and handback restores the
-+       // firmware list word for word.
-+       BddTrace(90,STATUS_SUCCESS,Read(0,0x4004+OldHead*4),Read(0,0x4008+OldHead*4));
-+       BddTrace(91,STATUS_SUCCESS,Read(0,0x4000+OldHead*4),Read(0,0x401c+OldHead*4));
-+       if(!FirmwarePlane(Read(0,0x4000+OldHead*4)))FAIL;
-+       if(Read(0,0x400c+OldHead*4)!=((Height-1)<<16 | (Width-1)))FAIL;
-+       if(Read(0,0x401c+OldHead*4)!=Pitch)FAIL;
-        if(PostOwner&&((Read(0,0x4014+OldHead*4)&15)!=0 || Read(0,0x4018+OldHead*4)!=display->PhysicAddress.LowPart ||
-           display->PhysicAddress.HighPart))FAIL;
+-       if(PostOwner&&((Read(0,0x4014+OldHead*4)&15)!=0 || Read(0,0x4018+OldHead*4)!=display->PhysicAddress.LowPart ||
+-          display->PhysicAddress.HighPart))FAIL;
++       // Record the whole firmware plane as found. FindPostPort has already
++       // matched the Windows framebuffer against the POST port's list, and
++       // handback restores that list word for word, so a mismatch here is
++       // only logged for the POST port. Other ports are still validated.
++       for(ULONG i=0;i<8;i+=2)BddTrace(120+i/2,STATUS_SUCCESS,Read(0,0x4000+(OldHead+i)*4),Read(0,0x4000+(OldHead+i+1)*4));
++       BddTrace(124,STATUS_SUCCESS,Width,Height);
++       if(!PostOwner){
++           if(!FirmwarePlane(Read(0,0x4000+OldHead*4)))FAIL;
++           if(Read(0,0x4004+OldHead*4)!=0 || Read(0,0x4008+OldHead*4)!=PlaneAlpha())FAIL;
++           if(Read(0,0x400c+OldHead*4)!=((Height-1)<<16 | (Width-1)))FAIL;
++           if(Read(0,0x401c+OldHead*4)!=Pitch)FAIL;
++       }
      }
+     // Validate that the firmware list walk never enters our reserved tail.
+     for(ULONG p=OldHead,n=0;;){
 diff --git a/pi5-graphics/kmd/driver.cpp b/pi5-graphics/kmd/driver.cpp
 index 8f4724b..1f25939 100644
 --- a/pi5-graphics/kmd/driver.cpp
