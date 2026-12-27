@@ -35,6 +35,8 @@ jobs:
           .\upstream\build.ps1 -Driver pi5-graphics -Output "$env:GITHUB_WORKSPACE\out" -CertificateThumbprint $cert.Thumbprint
           # Same source with the driver's own logging enabled, for diagnosing failures.
           .\upstream\build.ps1 -Driver pi5-graphics -Output "$env:GITHUB_WORKSPACE\out\debug" -Configuration Debug -CertificateThumbprint $cert.Thumbprint
+          # The GPU service gained a command-list request for Mesa.
+          .\upstream\build.ps1 -Driver pi5-v3d -Output "$env:GITHUB_WORKSPACE\out\v3d" -CertificateThumbprint $cert.Thumbprint
           Export-Certificate -Cert $cert -FilePath .\out\pi5-gfx-test.cer | Out-Null
           Remove-Item "Cert:\CurrentUser\My\$($cert.Thumbprint)" -DeleteKey
       - uses: actions/upload-artifact@v4
@@ -45,3 +47,4 @@ jobs:
             out
             !out/.work
             !out/debug/.work
+            !out/v3d/.work

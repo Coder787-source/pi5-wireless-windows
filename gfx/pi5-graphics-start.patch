@@ -1,3 +1,18 @@
+diff --git a/common/pi5-v3d.h b/common/pi5-v3d.h
+index 7f3e936..fa40a80 100644
+--- a/common/pi5-v3d.h
++++ b/common/pi5-v3d.h
+@@ -27,6 +27,10 @@
+ #define IOCTL_PI5_V3D_BUFFER_IMPORT CTL_CODE(FILE_DEVICE_UNKNOWN, 0x8b2, METHOD_BUFFERED, FILE_WRITE_DATA)
+ #define IOCTL_PI5_V3D_BUFFER_TILE CTL_CODE(FILE_DEVICE_UNKNOWN, 0x8b3, METHOD_BUFFERED, FILE_WRITE_DATA)
+ #define IOCTL_PI5_V3D_PROFILE CTL_CODE(FILE_DEVICE_UNKNOWN, 0x8b4, METHOD_BUFFERED, FILE_WRITE_DATA)
++/* Kernel-only. Same request as SUBMIT_CL, for command lists written by Mesa:
++ * a list may continue in another object, so only its first and last bytes are
++ * checked, and lists may be in writable objects. */
++#define IOCTL_PI5_V3D_SUBMIT_CL_SPLIT CTL_CODE(FILE_DEVICE_UNKNOWN, 0x8b5, METHOD_BUFFERED, FILE_WRITE_DATA)
+ #define PI5_V3D_PROFILE_COUNTERS 32u
+ /* DEBUG, kernel session owner only: Mode 0 disables, 1 enables collection for
+  * subsequent command lists, 2 reads the latest completed list. Fixed V3D7.1
 diff --git a/pi5-graphics/display/pi5-display-hw.cxx b/pi5-graphics/display/pi5-display-hw.cxx
 index 981295b..8fd9687 100644
 --- a/pi5-graphics/display/pi5-display-hw.cxx
@@ -56,11 +71,41 @@ index 981295b..8fd9687 100644
      for(ULONG i=0;i<PostListWords;++i)PostList[i]=Read(0,0x4000+(OldHead+i)*4);
      s=OpenMonitor();if(s!=STATUS_SUCCESS)FAIL;
      SaveNative(&OriginalNative);
+diff --git a/pi5-graphics/kmd/display.inc b/pi5-graphics/kmd/display.inc
+index 7bfb033..a08330c 100644
+--- a/pi5-graphics/kmd/display.inc
++++ b/pi5-graphics/kmd/display.inc
+@@ -144,6 +144,7 @@ static NTSTATUS APIENTRY SourceAddress(HANDLE adapter,const DXGKARG_SETVIDPNSOUR
+ }
+ static NTSTATUS APIENTRY FullEscape(HANDLE adapter,const DXGKARG_ESCAPE*e){
+     if(e->PrivateDriverDataSize==sizeof(Pi5SchedulerStatus))return SchedulerEscape(adapter,e);
++    if(e->pPrivateDriverData&&e->PrivateDriverDataSize==sizeof(Pi5MesaEscape)&&*static_cast<const uint32_t*>(e->pPrivateDriverData)==PI5_MESA_MAGIC)return MesaEscape(static_cast<Adapter*>(adapter),e);
+ #if DBG
+     if(e->pPrivateDriverData&&e->PrivateDriverDataSize==sizeof(PI5_NATIVE_STATUS)){
+         auto p=static_cast<PI5_NATIVE_STATUS*>(e->pPrivateDriverData);if(p->Magic!=PI5_NATIVE_QUERY_MAGIC||p->Version!=1)return STATUS_INVALID_PARAMETER;
 diff --git a/pi5-graphics/kmd/driver.cpp b/pi5-graphics/kmd/driver.cpp
-index 8f4724b..ac8ff81 100644
+index 8f4724b..58580b7 100644
 --- a/pi5-graphics/kmd/driver.cpp
 +++ b/pi5-graphics/kmd/driver.cpp
-@@ -86,6 +86,14 @@ NTSTATUS Pi5Trace(ULONG id,NTSTATUS status,ULONG a,ULONG b){
+@@ -7,6 +7,8 @@
+ #endif
+ #endif
+ struct Adapter;
++struct Device;
++struct MesaBuffer {Device *owner;PEPROCESS process;PMDL mdl;PVOID user;PI5_V3D_BUFFER gpu;};
+ struct Device {Adapter *adapter;HANDLE runtime;};
+ struct Context {Device *device;FAST_MUTEX validationLock;pi5::ProgramValidationCache validation;};
+ struct Allocation {Pi5AllocationInfo info;Adapter *adapter;ULONGLONG identity;};
+@@ -35,6 +37,8 @@ struct Adapter {
+ #endif
+     DXGKRNL_INTERFACE dxgk;
+     GpuPath gpu;
++    MesaBuffer mesa[PI5_MESA_BUFFERS];
++    BOOLEAN mesaEnabled;
+     PUCHAR memory;
+     PHYSICAL_ADDRESS physical;
+     ULONG memoryBytes;
+@@ -86,6 +90,14 @@ NTSTATUS Pi5Trace(ULONG id,NTSTATUS status,ULONG a,ULONG b){
      DbgPrintEx(DPFLTR_IHVVIDEO_ID,DPFLTR_INFO_LEVEL,"Pi5Render id=%lu status=%08lx a=%lu b=%lu\n",id,status,a,b);
      if(KeGetCurrentIrql()!=PASSIVE_LEVEL)return status;ULONG index=static_cast<ULONG>(InterlockedIncrement(&next)-1);
      entries[index%512]={id,static_cast<ULONG>(status),a,b};
@@ -75,7 +120,32 @@ index 8f4724b..ac8ff81 100644
      // Preserve the recent ring and publish failures immediately. Rewriting the
      // whole volatile registry value for every draw/fence stalls the producer.
      static volatile LONG64 nextFlush=0;
-@@ -454,7 +462,7 @@ static NTSTATUS APIENTRY Query(HANDLE h,const DXGKARG_QUERYADAPTERINFO *q){
+@@ -103,6 +115,8 @@ static bool Range(Adapter *a,ULONGLONG offset,SIZE_T bytes){return offset<=a->me
+ // destruction. KMUTEX preserves special kernel APC delivery for synchronous I/O.
+ static void LockGpu(Adapter*a){(void)KeWaitForSingleObject(&a->gpuLock,Executive,KernelMode,FALSE,nullptr);}
+ static void UnlockGpu(Adapter*a){(void)KeReleaseMutex(&a->gpuLock,FALSE);}
++static BOOLEAN MesaEnabled();
++static void MesaCleanup(Adapter*a,Device*owner);
+ #ifdef PI5_FULL_DISPLAY
+ static BOOLEAN ConsumeFlipTrial(PCWSTR valueName,BOOLEAN defaultValue=FALSE){
+ #if DBG
+@@ -359,6 +373,7 @@ static NTSTATUS APIENTRY Start(PVOID context,DXGK_START_INFO*startInfo,DXGKRNL_I
+     s=CheckPaging(a);if(s!=STATUS_SUCCESS){(void)Stop(a);return s;}
+ #endif
+     s=a->gpu.Start(a->memory,a->memoryBytes);if(s!=STATUS_SUCCESS){(void)Stop(a);return Pi5Trace(3,s);}
++    a->mesaEnabled=MesaEnabled();
+     OBJECT_ATTRIBUTES attrs;InitializeObjectAttributes(&attrs,nullptr,OBJ_KERNEL_HANDLE,nullptr,nullptr);HANDLE thread;
+     s=PsCreateSystemThread(&thread,THREAD_ALL_ACCESS,&attrs,nullptr,nullptr,Worker,a);if(s!=STATUS_SUCCESS){(void)Stop(a);return Pi5Trace(4,s);}
+     s=ObReferenceObjectByHandle(thread,SYNCHRONIZE,*PsThreadType,KernelMode,reinterpret_cast<PVOID*>(&a->thread),nullptr);
+@@ -397,6 +412,7 @@ static NTSTATUS APIENTRY Stop(PVOID context){
+     KeRemoveQueueDpc(&a->displayWake);KeFlushQueuedDpcs();
+ #endif
+     if(a->thread){KeSetEvent(&a->wake,IO_NO_INCREMENT,FALSE);KeWaitForSingleObject(a->thread,Executive,KernelMode,FALSE,nullptr);ObDereferenceObject(a->thread);a->thread=nullptr;}
++    MesaCleanup(a,nullptr);
+     NTSTATUS s=a->gpu.Stop();if(s!=STATUS_SUCCESS)return Pi5Trace(6,s);
+ #ifdef PI5_FULL_DISPLAY
+     if(a->display){if(a->releasePost&&a->display->IsDriverActive())a->display->PostNative().ClearFramebuffers();
+@@ -454,10 +470,10 @@ static NTSTATUS APIENTRY Query(HANDLE h,const DXGKARG_QUERYADAPTERINFO *q){
          return STATUS_SUCCESS;}
      if(q->Type==DXGKQAITYPE_QUERYSEGMENT3){if(q->OutputDataSize<sizeof(DXGK_QUERYSEGMENTOUT3))return STATUS_BUFFER_TOO_SMALL;auto o=static_cast<DXGK_QUERYSEGMENTOUT3*>(q->pOutputData);o->NbSegment=1;o->PagingBufferSegmentId=0;o->PagingBufferSize=65536;o->PagingBufferPrivateDataSize=sizeof(Dma);
          if(o->pSegmentDescriptor){auto s=o->pSegmentDescriptor;RtlZeroMemory(s,sizeof(*s));s->CpuTranslatedAddress=a->physical;s->Size=a->memoryBytes;s->Flags.CpuVisible=1;s->Flags.PopulatedFromSystemMemory=1;}return STATUS_SUCCESS;}
@@ -83,4 +153,202 @@ index 8f4724b..ac8ff81 100644
 +    return Pi5Trace(22,STATUS_NOT_SUPPORTED,q->Type,q->OutputDataSize);
  }
  static NTSTATUS APIENTRY CreateDevice(HANDLE h,DXGKARG_CREATEDEVICE *a){auto d=static_cast<Device*>(Allocate(sizeof(Device)));if(!d)return STATUS_INSUFFICIENT_RESOURCES;d->adapter=static_cast<Adapter*>(h);d->runtime=a->hDevice;a->hDevice=d;return Pi5Trace(30,STATUS_SUCCESS);}
- static NTSTATUS APIENTRY DestroyDevice(HANDLE h){Free(h);return Pi5Trace(31,STATUS_SUCCESS);}
+-static NTSTATUS APIENTRY DestroyDevice(HANDLE h){Free(h);return Pi5Trace(31,STATUS_SUCCESS);}
++static NTSTATUS APIENTRY DestroyDevice(HANDLE h){auto d=static_cast<Device*>(h);MesaCleanup(d->adapter,d);Free(h);return Pi5Trace(31,STATUS_SUCCESS);}
+ static NTSTATUS APIENTRY CreateContext(HANDLE h,DXGKARG_CREATECONTEXT *a){if(a->NodeOrdinal||a->EngineAffinity!=1)return STATUS_INVALID_PARAMETER;auto c=static_cast<Context*>(Allocate(sizeof(Context)));if(!c)return STATUS_INSUFFICIENT_RESOURCES;c->device=static_cast<Device*>(h);ExInitializeFastMutex(&c->validationLock);a->hContext=c;a->ContextInfo={};a->ContextInfo.DmaBufferSize=PI5_UMD_COMMAND_BYTES;a->ContextInfo.DmaBufferPrivateDataSize=sizeof(Dma);a->ContextInfo.AllocationListSize=a->Flags.GdiContext?256:32;a->ContextInfo.PatchLocationListSize=32;return Pi5Trace(32,STATUS_SUCCESS,a->Flags.Value);}
+ static NTSTATUS APIENTRY DestroyContext(HANDLE h){Free(h);return Pi5Trace(33,STATUS_SUCCESS);}
+ static NTSTATUS APIENTRY CreateAllocation(HANDLE h,DXGKARG_CREATEALLOCATION *a){
+@@ -606,6 +622,7 @@ static NTSTATUS APIENTRY SchedulerEscape(HANDLE h,const DXGKARG_ESCAPE*e){
+     for(UINT i=0;i<RTL_NUMBER_OF(p->Diagnostics);++i)p->Diagnostics[i]=static_cast<ULONG>(a->diagnostics[i]);
+     return STATUS_SUCCESS;
+ }
++#include "mesa.inc"
+ #ifdef PI5_FULL_DISPLAY
+ #include "display.inc"
+ #endif
+diff --git a/pi5-graphics/kmd/gpu.h b/pi5-graphics/kmd/gpu.h
+index 3c354d8..6d50b61 100644
+--- a/pi5-graphics/kmd/gpu.h
++++ b/pi5-graphics/kmd/gpu.h
+@@ -1,5 +1,6 @@
+ #pragma once
+ #include "../native/abi.h"
++#include "../native/mesa-abi.h"
+ #include "pi5-v3d.h"
+ #include "../native/tile-cache.h"
+ #include "../native/encode.h"
+diff --git a/pi5-graphics/kmd/mesa.inc b/pi5-graphics/kmd/mesa.inc
+new file mode 100644
+index 0000000..3450691
+--- /dev/null
++++ b/pi5-graphics/kmd/mesa.inc
+@@ -0,0 +1,95 @@
++// GPU memory and command submission for Mesa's V3D driver. Buffers are pages
++// owned by this driver, mapped into the V3D MMU and into the calling process.
++// Command lists are not validated, so the interface is off unless the service
++// key has MesaEscape=1. It is for development, not for untrusted programs.
++static BOOLEAN MesaEnabled(){
++    UNICODE_STRING path=RTL_CONSTANT_STRING(L"\\Registry\\Machine\\SYSTEM\\CurrentControlSet\\Services\\Pi5Graphics"),name=RTL_CONSTANT_STRING(L"MesaEscape");
++    OBJECT_ATTRIBUTES attrs;InitializeObjectAttributes(&attrs,&path,OBJ_KERNEL_HANDLE|OBJ_CASE_INSENSITIVE,nullptr,nullptr);
++    HANDLE key;if(ZwOpenKey(&key,KEY_QUERY_VALUE,&attrs)!=STATUS_SUCCESS)return FALSE;
++    alignas(8) UCHAR buffer[FIELD_OFFSET(KEY_VALUE_PARTIAL_INFORMATION,Data)+sizeof(ULONG)]={};ULONG bytes=0,value=0;
++    auto info=reinterpret_cast<KEY_VALUE_PARTIAL_INFORMATION*>(buffer);
++    NTSTATUS status=ZwQueryValueKey(key,&name,KeyValuePartialInformation,buffer,sizeof(buffer),&bytes);ZwClose(key);
++    if(status!=STATUS_SUCCESS||info->Type!=REG_DWORD||info->DataLength!=sizeof(value))return FALSE;
++    RtlCopyMemory(&value,info->Data,sizeof(value));return value==1;
++}
++// Caller holds the GPU lock.
++static void MesaRelease(Adapter*a,MesaBuffer&b){
++    if(!b.mdl)return;
++    if(b.user){
++        // A user mapping can only be removed from its own process. Outside it,
++        // keep the pages rather than free memory that is still mapped.
++        if(b.process!=PsGetCurrentProcess())return;
++        MmUnmapLockedPages(b.user,b.mdl);b.user=nullptr;
++    }
++    if(b.process){ObDereferenceObject(b.process);b.process=nullptr;}
++    b.owner=nullptr;
++    if(b.gpu.Handle){
++        PI5_V3D_BUFFER destroy={1,b.gpu.Handle,0,0,0,0};
++        // If the provider cannot prove the GPU is done with the pages, keep them.
++        if(a->gpu.Io(IOCTL_PI5_V3D_BUFFER_DESTROY,&destroy,sizeof(destroy),nullptr,0)!=STATUS_SUCCESS)return;
++        b.gpu={};
++    }
++    MmFreePagesFromMdl(b.mdl);ExFreePool(b.mdl);b.mdl=nullptr;
++}
++// A null owner releases every buffer.
++static void MesaCleanup(Adapter*a,Device*owner){
++    LockGpu(a);
++    for(auto&b:a->mesa)if(b.mdl&&b.process&&(!owner||b.owner==owner))MesaRelease(a,b);
++    UnlockGpu(a);
++}
++static NTSTATUS MesaAllocate(Adapter*a,Device*owner,Pi5MesaEscape*p){
++    if(!p->Bytes||(p->Bytes&(PAGE_SIZE-1))||p->Bytes>PI5_MESA_BUFFER_MAX)return STATUS_INVALID_PARAMETER;
++    ULONG slot=0;while(slot<PI5_MESA_BUFFERS&&a->mesa[slot].mdl)++slot;
++    if(slot==PI5_MESA_BUFFERS)return STATUS_INSUFFICIENT_RESOURCES;
++    MesaBuffer&b=a->mesa[slot];b={};
++    PHYSICAL_ADDRESS low={},high={},skip={};high.QuadPart=0xFFFFFFFFFll;
++    b.mdl=MmAllocatePagesForMdlEx(low,high,skip,p->Bytes,MmWriteCombined,MM_ALLOCATE_FULLY_REQUIRED);
++    if(!b.mdl)return STATUS_INSUFFICIENT_RESOURCES;
++    b.owner=owner;b.process=PsGetCurrentProcess();ObReferenceObject(b.process);
++    PI5_V3D_BUFFER_IMPORT import={};import.Version=1;import.Flags=PI5_V3D_BUFFER_WRITABLE;import.Mdl=reinterpret_cast<uint64_t>(b.mdl);
++    PI5_V3D_BUFFER imported={};
++    NTSTATUS status=a->gpu.Io(IOCTL_PI5_V3D_BUFFER_IMPORT,&import,sizeof(import),&imported,sizeof(imported));
++    if(status==STATUS_SUCCESS){
++        b.gpu=imported;
++        __try{b.user=MmMapLockedPagesSpecifyCache(b.mdl,UserMode,MmWriteCombined,nullptr,FALSE,NormalPagePriority|MdlMappingNoExecute);}
++        __except(EXCEPTION_EXECUTE_HANDLER){b.user=nullptr;}
++        if(!b.user)status=STATUS_INSUFFICIENT_RESOURCES;
++    }
++    if(status!=STATUS_SUCCESS){MesaRelease(a,b);return status;}
++    p->Handle=slot+1;p->GpuAddress=b.gpu.Address;p->UserAddress=reinterpret_cast<uint64_t>(b.user);
++    return STATUS_SUCCESS;
++}
++static NTSTATUS MesaSubmit(Adapter*a,const Pi5MesaEscape*p){
++    PI5_V3D_SUBMIT_CL submit={};submit.Version=1;
++    submit.BclStart=p->BclStart;submit.BclEnd=p->BclEnd;submit.RclStart=p->RclStart;submit.RclEnd=p->RclEnd;
++    if(p->BclStart!=p->BclEnd){
++        submit.TileAddress=p->TileAllocAddress;submit.TileBytes=p->TileAllocBytes;
++        submit.StateAddress=p->TileStateAddress;submit.StateBytes=PAGE_SIZE;
++    }
++    return a->gpu.Io(IOCTL_PI5_V3D_SUBMIT_CL_SPLIT,&submit,sizeof(submit),&submit,sizeof(submit));
++}
++// The escape itself succeeds once the request is understood; the result of the
++// operation is returned in Status.
++static NTSTATUS MesaEscape(Adapter*a,const DXGKARG_ESCAPE*e){
++    auto p=static_cast<Pi5MesaEscape*>(e->pPrivateDriverData);
++    if(p->Magic!=PI5_MESA_MAGIC||p->Version!=PI5_MESA_VERSION)return STATUS_INVALID_PARAMETER;
++    if(!a->mesaEnabled)return STATUS_ACCESS_DENIED;
++    auto owner=static_cast<Device*>(e->hDevice);
++    if(!owner||a->fault)return STATUS_INVALID_DEVICE_STATE;
++    NTSTATUS status=STATUS_INVALID_PARAMETER;
++    LockGpu(a);
++    switch(p->Op){
++    case Pi5MesaQuery:{
++        PI5_V3D_STATUS q={};status=a->gpu.Io(IOCTL_PI5_V3D_QUERY,nullptr,0,&q,sizeof(q));
++        if(status==STATUS_SUCCESS){RtlCopyMemory(p->HubIdent,q.HubIdent,sizeof(p->HubIdent));RtlCopyMemory(p->CoreIdent,q.CoreIdent,sizeof(p->CoreIdent));}
++        break;}
++    case Pi5MesaAlloc:status=MesaAllocate(a,owner,p);break;
++    case Pi5MesaFree:
++        if(p->Handle&&p->Handle<=PI5_MESA_BUFFERS&&a->mesa[p->Handle-1].owner==owner){MesaRelease(a,a->mesa[p->Handle-1]);status=STATUS_SUCCESS;}
++        break;
++    case Pi5MesaSubmit:status=MesaSubmit(a,p);break;
++    }
++    UnlockGpu(a);
++    p->Status=static_cast<uint32_t>(status);
++    return STATUS_SUCCESS;
++}
+diff --git a/pi5-graphics/native/mesa-abi.h b/pi5-graphics/native/mesa-abi.h
+new file mode 100644
+index 0000000..f01f071
+--- /dev/null
++++ b/pi5-graphics/native/mesa-abi.h
+@@ -0,0 +1,16 @@
++#pragma once
++// Escape interface between Mesa's V3D driver and the kernel driver.
++#include <stdint.h>
++#define PI5_MESA_MAGIC 0x414d3550u
++#define PI5_MESA_VERSION 1u
++#define PI5_MESA_BUFFERS 64u
++#define PI5_MESA_BUFFER_MAX (64u*1024u*1024u)
++enum Pi5MesaOp : uint32_t {Pi5MesaQuery=1,Pi5MesaAlloc=2,Pi5MesaFree=3,Pi5MesaSubmit=4};
++struct Pi5MesaEscape {
++    uint32_t Magic,Version,Op,Status;
++    uint32_t Handle,Bytes,GpuAddress,Reserved;
++    uint64_t UserAddress;
++    uint32_t BclStart,BclEnd,RclStart,RclEnd,TileAllocAddress,TileAllocBytes,TileStateAddress;
++    uint32_t HubIdent[4],CoreIdent[3],Padding[4];
++};
++static_assert(sizeof(Pi5MesaEscape)==112,"Mesa escape ABI layout");
+diff --git a/pi5-v3d/driver.c b/pi5-v3d/driver.c
+index 530c046..d86c4ba 100644
+--- a/pi5-v3d/driver.c
++++ b/pi5-v3d/driver.c
+@@ -757,17 +757,25 @@ static void ProfileStop(V3D_CONTEXT *c)
+     for (i=0;i<PI5_V3D_PROFILE_COUNTERS;++i)c->Profile.Counters[i]=Read(c,V3dCore,0x680+i*4);
+ }
+ #endif
+-static NTSTATUS ObjectSubmit(V3D_CONTEXT *c, const PI5_V3D_SUBMIT_CL *in, PI5_V3D_SUBMIT_CL *out)
++static BOOLEAN ObjectByte(V3D_CONTEXT *c, ULONG address)
++{
++    return ObjectRange(c, address, 1, FALSE) || ObjectRange(c, address, 1, TRUE);
++}
++static BOOLEAN ListRange(V3D_CONTEXT *c, ULONG start, ULONG end, BOOLEAN split)
++{
++    if (split) return start != end && end && ObjectByte(c, start) && ObjectByte(c, end - 1);
++    return end > start && ObjectRange(c, start, end - start, FALSE);
++}
++static NTSTATUS ObjectSubmit(V3D_CONTEXT *c, const PI5_V3D_SUBMIT_CL *in, PI5_V3D_SUBMIT_CL *out,
++                             BOOLEAN split)
+ {
+     PI5_V3D_RENDER_STATUS *q = &c->RenderStatus;
+     BOOLEAN bin = in->BclStart != in->BclEnd;
+     NTSTATUS s;
+-    if (in->Reserved || in->Fence || in->RclEnd <= in->RclStart ||
+-        !ObjectRange(c, in->RclStart, in->RclEnd - in->RclStart, FALSE))
++    if (in->Reserved || in->Fence || !ListRange(c, in->RclStart, in->RclEnd, split))
+         return STATUS_INVALID_PARAMETER;
+     if (bin) {
+-        if (in->BclEnd <= in->BclStart ||
+-            !ObjectRange(c, in->BclStart, in->BclEnd - in->BclStart, FALSE) ||
++        if (!ListRange(c, in->BclStart, in->BclEnd, split) ||
+             ((in->TileAddress | in->TileBytes | in->StateAddress | in->StateBytes) & (V3D_PAGE - 1)) ||
+             in->TileBytes < V3D_TILE_BYTES || in->StateBytes < V3D_PAGE ||
+             !ObjectRange(c, in->TileAddress, in->TileBytes, TRUE) ||
+@@ -1277,14 +1285,14 @@ VOID Control(WDFQUEUE queue, WDFREQUEST request, size_t ol, size_t il, ULONG cod
+         s = ObjectImport(c, &input, result); if (s == STATUS_SUCCESS) used = ol;
+         c->Status.LastStatus = (ULONG)s; goto Done;
+     }
+-    if (code == IOCTL_PI5_V3D_SUBMIT_CL) {
++    if (code == IOCTL_PI5_V3D_SUBMIT_CL || code == IOCTL_PI5_V3D_SUBMIT_CL_SPLIT) {
+         PI5_V3D_SUBMIT_CL *cl, *result;
+         if (c->Owner != file || !c->MemorySession) { s = STATUS_ACCESS_DENIED; goto Done; }
+         if (il != sizeof(*cl) || ol != sizeof(*cl)) { s = STATUS_INVALID_PARAMETER; goto Done; }
+         s = WdfRequestRetrieveInputBuffer(request, il, (PVOID *)&cl, NULL); if (s != STATUS_SUCCESS) goto Done;
+         s = WdfRequestRetrieveOutputBuffer(request, ol, (PVOID *)&result, NULL); if (s != STATUS_SUCCESS) goto Done;
+         if (cl->Version != 1) { s = STATUS_INVALID_PARAMETER; goto Done; }
+-        s = ObjectSubmit(c, cl, result); if (s == STATUS_SUCCESS) used = ol;
++        s = ObjectSubmit(c, cl, result, code == IOCTL_PI5_V3D_SUBMIT_CL_SPLIT); if (s == STATUS_SUCCESS) used = ol;
+         c->Status.LastStatus = (ULONG)s; goto Done;
+     }
+     if (code == IOCTL_PI5_V3D_BUFFER_TILE) {
