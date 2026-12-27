@@ -123,6 +123,31 @@ index ac7b2bf..8a25409 100644
          (void)mtx_init(&screen->bo_handles_mutex, mtx_plain);
          screen->bo_handles = util_hash_table_create_ptr_keys();
  
+diff --git a/src/gallium/frontends/d3d10umd/Adapter.cpp b/src/gallium/frontends/d3d10umd/Adapter.cpp
+index b9d75f8..06ccc30 100644
+--- a/src/gallium/frontends/d3d10umd/Adapter.cpp
++++ b/src/gallium/frontends/d3d10umd/Adapter.cpp
+@@ -327,6 +327,7 @@ OpenAdapter10_2(__inout D3D10DDIARG_OPENADAPTER *pOpenData)   // IN
+ {
+    LOG_ENTRYPOINT();
+ 
++   DebugPrintf("OpenAdapter10_2 interface 0x%08x version 0x%08x\n", pOpenData->Interface, pOpenData->Version);
+    HRESULT hr = OpenAdapterCommon(pOpenData);
+ 
+    if (SUCCEEDED(hr)) {
+diff --git a/src/gallium/frontends/d3d10umd/D3DKMT.cpp b/src/gallium/frontends/d3d10umd/D3DKMT.cpp
+index c2361ec..cfdaa60 100644
+--- a/src/gallium/frontends/d3d10umd/D3DKMT.cpp
++++ b/src/gallium/frontends/d3d10umd/D3DKMT.cpp
+@@ -482,6 +482,8 @@ D3DKMTQueryAdapterInfo(CONST D3DKMT_QUERYADAPTERINFO *pData)
+    if (!pData)
+       return STATUS_INVALID_PARAMETER;
+ 
++   DebugPrintf("QueryAdapterInfo type %u size %u\n", (unsigned)pData->Type, (unsigned)pData->PrivateDriverDataSize);
++
+    switch (pData->Type) {
+    case KMTQAITYPE_UMDRIVERPRIVATE:
+       {
 diff --git a/src/gallium/frontends/d3d10umd/Debug.cpp b/src/gallium/frontends/d3d10umd/Debug.cpp
 index 648761c..4201c08 100644
 --- a/src/gallium/frontends/d3d10umd/Debug.cpp
@@ -138,6 +163,19 @@ index 648761c..4201c08 100644
     __asm("int3");
  #elif defined(_MSC_VER)
     __debugbreak();
+diff --git a/src/gallium/frontends/d3d10umd/Debug.h b/src/gallium/frontends/d3d10umd/Debug.h
+index 4697c86..69a67ba 100644
+--- a/src/gallium/frontends/d3d10umd/Debug.h
++++ b/src/gallium/frontends/d3d10umd/Debug.h
+@@ -126,7 +126,7 @@ AssertFail(const char *expr, const char *file, unsigned line, const char *functi
+ #endif
+ 
+ 
+-#if 0 && !defined(NDEBUG)
++#if 1 /* temporary: trace every DDI call */
+ #define LOG_ENTRYPOINT() DebugPrintf("%s\n", __func__)
+ #else
+ #define LOG_ENTRYPOINT() (void)0
 diff --git a/src/gallium/frontends/d3d10umd/YttriumStubs.cpp b/src/gallium/frontends/d3d10umd/YttriumStubs.cpp
 index ae646cf..08e3bf2 100644
 --- a/src/gallium/frontends/d3d10umd/YttriumStubs.cpp

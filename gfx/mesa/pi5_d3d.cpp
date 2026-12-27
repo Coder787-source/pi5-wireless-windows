@@ -35,6 +35,17 @@ static LONG WINAPI crashed(EXCEPTION_POINTERS *e)
     ExitProcess(3);
 }
 
+/* The layer reports what it does not support through OutputDebugString. */
+static LONG CALLBACK debug_text(EXCEPTION_POINTERS *e)
+{
+    if (e->ExceptionRecord->ExceptionCode == 0x40010006 && e->ExceptionRecord->NumberParameters >= 2) {
+        printf("  debug: %s", (const char *)e->ExceptionRecord->ExceptionInformation[1]);
+        fflush(stdout);
+        return EXCEPTION_CONTINUE_EXECUTION;
+    }
+    return EXCEPTION_CONTINUE_SEARCH;
+}
+
 static const char shader[] =
     "struct V { float4 p : POSITION; float4 c : COLOR; };\n"
     "struct P { float4 p : SV_Position; float4 c : COLOR; };\n"
@@ -44,12 +55,33 @@ static const char shader[] =
 int main(void)
 {
     SetUnhandledExceptionFilter(crashed);
+    AddVectoredExceptionHandler(1, debug_text);
     HMODULE module = LoadLibraryA("pi5_d3d10.dll");
     if (!module) return fail("cannot load pi5_d3d10.dll", GetLastError());
     ID3D11Device *dev = NULL; ID3D11DeviceContext *ctx = NULL;
+    /* Say which step of loading fails. */
+    IDXGIFactory1 *factory = NULL; IDXGIAdapter *software = NULL;
+    HRESULT probe = CreateDXGIFactory1(__uuidof(IDXGIFactory1), (void **)&factory);
+    if (SUCCEEDED(probe)) probe = factory->CreateSoftwareAdapter(module, &software);
+    printf("probe: CreateSoftwareAdapter 0x%08lx\n", (unsigned long)probe);
+    typedef HRESULT (WINAPI *Create10)(IDXGIAdapter *, int, HMODULE, UINT, UINT, void **);
+    HMODULE d3d10 = LoadLibraryA("d3d10.dll");
+    Create10 create10 = d3d10 ? (Create10)(void *)GetProcAddress(d3d10, "D3D10CreateDevice") : NULL;
+    void *dev10 = NULL;
+    if (create10) probe = create10(NULL, 3 /* software */, module, 0, 29 /* SDK */, &dev10);
+    printf("probe: D3D10CreateDevice 0x%08lx\n", (unsigned long)probe);
+    if (software) {
+        D3D_FEATURE_LEVEL level = D3D_FEATURE_LEVEL_10_0;
+        probe = D3D11CreateDevice(software, D3D_DRIVER_TYPE_UNKNOWN, NULL, 0, &level, 1,
+                                  D3D11_SDK_VERSION, &dev, NULL, &ctx);
+        printf("probe: D3D11CreateDevice on that adapter 0x%08lx\n", (unsigned long)probe);
+    }
+    fflush(stdout);
     D3D_FEATURE_LEVEL wanted = D3D_FEATURE_LEVEL_10_0, got;
-    HRESULT hr = D3D11CreateDevice(NULL, D3D_DRIVER_TYPE_SOFTWARE, module, 0, &wanted, 1,
-                                   D3D11_SDK_VERSION, &dev, &got, &ctx);
+    HRESULT hr = S_OK;
+    if (dev) got = dev->GetFeatureLevel();
+    else hr = D3D11CreateDevice(NULL, D3D_DRIVER_TYPE_SOFTWARE, module, 0, &wanted, 1,
+                                D3D11_SDK_VERSION, &dev, &got, &ctx);
     if (FAILED(hr)) return fail("D3D11CreateDevice", hr);
     printf("device: created, feature level %x\n", (unsigned)got); fflush(stdout);
 
