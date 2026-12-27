@@ -332,7 +332,7 @@ index 5bee755..071c896 100644
      CywDiagServiceWrite(L"DiagSvcFailStage", 0);
      CywDiagServiceWrite(L"DiagSvcStatus", 0);
 diff --git a/drivers/wifi-cyw43455/src/fwil.c b/drivers/wifi-cyw43455/src/fwil.c
-index 170ebfb..070b8d8 100644
+index 170ebfb..6aeb3d8 100644
 --- a/drivers/wifi-cyw43455/src/fwil.c
 +++ b/drivers/wifi-cyw43455/src/fwil.c
 @@ -58,6 +58,34 @@ CywWriteSdpcmHeader(
@@ -441,14 +441,17 @@ index 170ebfb..070b8d8 100644
      {
          goto Exit;
      }
-@@ -1615,6 +1654,23 @@ CywProcessEvent(
+@@ -1615,6 +1654,26 @@ CywProcessEvent(
          Remaining = DataLen;
      }
  
-+    if (EventType == BRCMF_E_DEAUTH || EventType == BRCMF_E_DEAUTH_IND ||
-+        EventType == BRCMF_E_DISASSOC || EventType == BRCMF_E_DISASSOC_IND ||
-+        (EventType == BRCMF_E_LINK &&
-+         !(RtlUshortByteSwap(Msg->Flags) & BRCMF_EVENT_MSG_LINK)))
++    /* Only while connected: the chip repeats deauth notices while idle, and
++     * they would push the reason for a real drop out of the eight slots. */
++    if ((Adapter->LinkUp || Adapter->Associated) &&
++        (EventType == BRCMF_E_DEAUTH || EventType == BRCMF_E_DEAUTH_IND ||
++         EventType == BRCMF_E_DISASSOC || EventType == BRCMF_E_DISASSOC_IND ||
++         (EventType == BRCMF_E_LINK &&
++          !(RtlUshortByteSwap(Msg->Flags) & BRCMF_EVENT_MSG_LINK))))
 +    {
 +        /* event type, status and 802.11 reason of the last link loss */
 +        WCHAR Name[] = L"DiagLost0";
@@ -465,7 +468,7 @@ index 170ebfb..070b8d8 100644
      if (EventType == BRCMF_E_ESCAN_RESULT)
      {
          if (EventStatus == BRCMF_E_STATUS_PARTIAL)
-@@ -1683,7 +1739,7 @@ CywProcessEvent(
+@@ -1683,7 +1742,7 @@ CywProcessEvent(
              NdisReleaseSpinLock(&Adapter->Lock);
              if (WasUp)
              {
@@ -474,7 +477,7 @@ index 170ebfb..070b8d8 100644
                  CywIndicateLinkState(Adapter, FALSE, 0);
              }
          }
-@@ -1864,6 +1920,35 @@ CywRxData(
+@@ -1864,6 +1923,35 @@ CywRxData(
      }
  
      InterlockedIncrement64(&Adapter->RxOkCount);
@@ -510,7 +513,7 @@ index 170ebfb..070b8d8 100644
      return Nbl;
  }
  
-@@ -2057,6 +2142,141 @@ CywRxFail(
+@@ -2057,6 +2145,141 @@ CywRxFail(
      return STATUS_SUCCESS;
  }
  
@@ -652,7 +655,7 @@ index 170ebfb..070b8d8 100644
  /* Single owner of all F2 FIFO traffic: pumps the deferred TX queue, receives
   * frames, and dispatches control responses, firmware events and RX data.
   * Woken by the card interrupt, by TX submission, or to exit. */
-@@ -2098,6 +2318,7 @@ CywBusThread(
+@@ -2098,6 +2321,7 @@ CywBusThread(
              (InterlockedExchange(&Adapter->CardInterruptPending, 0) != 0);
          HadF1Interrupt =
              (InterlockedExchange(&Adapter->F1InterruptPending, 0) != 0);
