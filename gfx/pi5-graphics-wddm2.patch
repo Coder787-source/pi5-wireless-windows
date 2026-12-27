@@ -11,11 +11,48 @@ index f65f9ec..dd69bf3 100644
  #define D3D_UMD_INTERFACE_VERSION 0x3004
  
  extern "C"
+diff --git a/pi5-graphics/display/pi5-display-hw.cxx b/pi5-graphics/display/pi5-display-hw.cxx
+index 981295b..6e1cf3b 100644
+--- a/pi5-graphics/display/pi5-display-hw.cxx
++++ b/pi5-graphics/display/pi5-display-hw.cxx
+@@ -198,9 +198,14 @@ NTSTATUS PI5_DISPLAY_HW::Start(const DXGK_DEVICE_INFO *device,const DXGKRNL_INTE
+     // lists. Validate and retain each list; only the primary is the Windows
+     // POST framebuffer whose physical address is supplied by Dxgkrnl.
+     if(PostOwner||FirmwarePlane(Read(0,0x4000+OldHead*4))){
+-       if(!FirmwarePlane(Read(0,0x4000+OldHead*4)) || Read(0,0x4004+OldHead*4)!=0 ||
+-       Read(0,0x4008+OldHead*4)!=PlaneAlpha() || Read(0,0x400c+OldHead*4)!=((Height-1)<<16 | (Width-1)) ||
+-       Read(0,0x401c+OldHead*4)!=Pitch)FAIL;
++       // Record the firmware plane as found. Its position and alpha words are
++       // not required: we program our own plane, and handback restores the
++       // firmware list word for word.
++       BddTrace(90,STATUS_SUCCESS,Read(0,0x4004+OldHead*4),Read(0,0x4008+OldHead*4));
++       BddTrace(91,STATUS_SUCCESS,Read(0,0x4000+OldHead*4),Read(0,0x401c+OldHead*4));
++       if(!FirmwarePlane(Read(0,0x4000+OldHead*4)))FAIL;
++       if(Read(0,0x400c+OldHead*4)!=((Height-1)<<16 | (Width-1)))FAIL;
++       if(Read(0,0x401c+OldHead*4)!=Pitch)FAIL;
+        if(PostOwner&&((Read(0,0x4014+OldHead*4)&15)!=0 || Read(0,0x4018+OldHead*4)!=display->PhysicAddress.LowPart ||
+           display->PhysicAddress.HighPart))FAIL;
+     }
 diff --git a/pi5-graphics/kmd/driver.cpp b/pi5-graphics/kmd/driver.cpp
-index 8f4724b..eb7bf68 100644
+index 8f4724b..1f25939 100644
 --- a/pi5-graphics/kmd/driver.cpp
 +++ b/pi5-graphics/kmd/driver.cpp
-@@ -444,8 +444,9 @@ static NTSTATUS APIENTRY Query(HANDLE h,const DXGKARG_QUERYADAPTERINFO *q){
+@@ -86,6 +86,14 @@ NTSTATUS Pi5Trace(ULONG id,NTSTATUS status,ULONG a,ULONG b){
+     DbgPrintEx(DPFLTR_IHVVIDEO_ID,DPFLTR_INFO_LEVEL,"Pi5Render id=%lu status=%08lx a=%lu b=%lu\n",id,status,a,b);
+     if(KeGetCurrentIrql()!=PASSIVE_LEVEL)return status;ULONG index=static_cast<ULONG>(InterlockedIncrement(&next)-1);
+     entries[index%512]={id,static_cast<ULONG>(status),a,b};
++    // The first calls cover adapter start. Keep them on disk so a start that
++    // Windows rejects can be read after a reboot.
++    if(index<128){
++        HANDLE saved;OBJECT_ATTRIBUTES where;
++        UNICODE_STRING service=RTL_CONSTANT_STRING(L"\\Registry\\Machine\\SYSTEM\\CurrentControlSet\\Services\\Pi5Graphics"),value=RTL_CONSTANT_STRING(L"KmdTrace");
++        InitializeObjectAttributes(&where,&service,OBJ_KERNEL_HANDLE|OBJ_CASE_INSENSITIVE,nullptr,nullptr);
++        if(NT_SUCCESS(ZwOpenKey(&saved,KEY_SET_VALUE,&where))){ZwSetValueKey(saved,&value,0,REG_BINARY,entries,(index+1)*sizeof(Entry));ZwClose(saved);}
++    }
+     // Preserve the recent ring and publish failures immediately. Rewriting the
+     // whole volatile registry value for every draw/fence stalls the producer.
+     static volatile LONG64 nextFlush=0;
+@@ -444,8 +452,9 @@ static NTSTATUS APIENTRY Query(HANDLE h,const DXGKARG_QUERYADAPTERINFO *q){
  #ifdef PI5_FULL_DISPLAY
          info.Caps=PI5_ADAPTER_NATIVE_DISPLAY;
  #endif
@@ -26,18 +63,20 @@ index 8f4724b..eb7bf68 100644
  #ifdef PI5_FULL_DISPLAY
          c->SchedulingCaps.VSyncPowerSaveAware=1;c->PresentationCaps.DriverSupportsCddDwmInterop=1;c->PresentationCaps.NoScreenToScreenBlt=1;c->PresentationCaps.NoOverlapScreenBlt=1;c->PresentationCaps.AlignmentShift=6;c->PresentationCaps.MaxTextureWidthShift=2;c->PresentationCaps.MaxTextureHeightShift=2;
          c->FlipCaps.FlipOnVSyncMmIo=a->mmioFlips;c->FlipCaps.FlipOnVSyncWithNoWait=a->asyncFlips||a->mmioFlips;
-@@ -456,6 +457,10 @@ static NTSTATUS APIENTRY Query(HANDLE h,const DXGKARG_QUERYADAPTERINFO *q){
+@@ -454,7 +463,11 @@ static NTSTATUS APIENTRY Query(HANDLE h,const DXGKARG_QUERYADAPTERINFO *q){
+         return STATUS_SUCCESS;}
+     if(q->Type==DXGKQAITYPE_QUERYSEGMENT3){if(q->OutputDataSize<sizeof(DXGK_QUERYSEGMENTOUT3))return STATUS_BUFFER_TOO_SMALL;auto o=static_cast<DXGK_QUERYSEGMENTOUT3*>(q->pOutputData);o->NbSegment=1;o->PagingBufferSegmentId=0;o->PagingBufferSize=65536;o->PagingBufferPrivateDataSize=sizeof(Dma);
          if(o->pSegmentDescriptor){auto s=o->pSegmentDescriptor;RtlZeroMemory(s,sizeof(*s));s->CpuTranslatedAddress=a->physical;s->Size=a->memoryBytes;s->Flags.CpuVisible=1;s->Flags.PopulatedFromSystemMemory=1;}return STATUS_SUCCESS;}
-     return STATUS_NOT_SUPPORTED;
- }
+-    return STATUS_NOT_SUPPORTED;
++    return Pi5Trace(22,STATUS_NOT_SUPPORTED,q->Type,q->OutputDataSize);
++}
 +// WDDM 2.0 physical mode: one 3D node, no GPU virtual addressing (patch lists stay).
 +static NTSTATUS APIENTRY NodeMetadata(const HANDLE,UINT node,DXGKARG_GETNODEMETADATA *m){
 +    if((node&0xffff)!=0||!m)return STATUS_INVALID_PARAMETER;RtlZeroMemory(m,sizeof(*m));m->EngineType=DXGK_ENGINE_TYPE_3D;return Pi5Trace(21,STATUS_SUCCESS);
-+}
+ }
  static NTSTATUS APIENTRY CreateDevice(HANDLE h,DXGKARG_CREATEDEVICE *a){auto d=static_cast<Device*>(Allocate(sizeof(Device)));if(!d)return STATUS_INSUFFICIENT_RESOURCES;d->adapter=static_cast<Adapter*>(h);d->runtime=a->hDevice;a->hDevice=d;return Pi5Trace(30,STATUS_SUCCESS);}
  static NTSTATUS APIENTRY DestroyDevice(HANDLE h){Free(h);return Pi5Trace(31,STATUS_SUCCESS);}
- static NTSTATUS APIENTRY CreateContext(HANDLE h,DXGKARG_CREATECONTEXT *a){if(a->NodeOrdinal||a->EngineAffinity!=1)return STATUS_INVALID_PARAMETER;auto c=static_cast<Context*>(Allocate(sizeof(Context)));if(!c)return STATUS_INSUFFICIENT_RESOURCES;c->device=static_cast<Device*>(h);ExInitializeFastMutex(&c->validationLock);a->hContext=c;a->ContextInfo={};a->ContextInfo.DmaBufferSize=PI5_UMD_COMMAND_BYTES;a->ContextInfo.DmaBufferPrivateDataSize=sizeof(Dma);a->ContextInfo.AllocationListSize=a->Flags.GdiContext?256:32;a->ContextInfo.PatchLocationListSize=32;return Pi5Trace(32,STATUS_SUCCESS,a->Flags.Value);}
-@@ -610,7 +615,7 @@ static NTSTATUS APIENTRY SchedulerEscape(HANDLE h,const DXGKARG_ESCAPE*e){
+@@ -610,7 +623,7 @@ static NTSTATUS APIENTRY SchedulerEscape(HANDLE h,const DXGKARG_ESCAPE*e){
  #include "display.inc"
  #endif
  extern "C" NTSTATUS DriverEntry(DRIVER_OBJECT *driver,UNICODE_STRING *registry){
