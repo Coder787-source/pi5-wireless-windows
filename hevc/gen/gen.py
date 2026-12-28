@@ -160,7 +160,7 @@ def weights(f, lists):
                 continue
             for j in range(2):
                 weight = (1 << denom) + dw[i][j]
-                delta = f.get(f'delta_chroma_offset_l{l}[{i}][{j}]', 0)
+                delta = f.get(f'chroma_offset_l{l}[{i}][{j}]', 0) # ffmpeg's name for delta_chroma_offset
                 off[i][j] = max(-128, min(127, delta - ((128 * weight) >> denom) + 128))
         w[f'delta_chroma_weight_l{l}'] = dw
         w[f'chroma_offset_l{l}'] = off

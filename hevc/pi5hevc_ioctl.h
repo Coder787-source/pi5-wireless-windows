@@ -5,6 +5,7 @@
 
 #define PI5HEVC_USER_PATH "\\\\.\\Pi5Hevc"
 #define PI5HEVC_SLOTS 17
+#define PI5HEVC_SESSIONS 4 /* open handles with buffers, system wide */
 #define PI5HEVC_MAX_WIDTH 1920
 #define PI5HEVC_MAX_HEIGHT 1088
 #define PI5HEVC_MAX_COMMANDS 0x40000
@@ -14,6 +15,13 @@
 #define IOCTL_PI5HEVC_DECODE  CTL_CODE(0x8272UL, 0x801, METHOD_BUFFERED, FILE_ANY_ACCESS)
 /* Input: a slot number. Output: the luma then chroma column buffers. */
 #define IOCTL_PI5HEVC_READ    CTL_CODE(0x8272UL, 0x802, METHOD_OUT_DIRECT, FILE_ANY_ACCESS)
+
+/* Input: PI5HEVC_NV12_IN. Output: Height rows of luma then Height/2 of chroma, Stride apart. */
+#define IOCTL_PI5HEVC_READ_NV12 CTL_CODE(0x8272UL, 0x803, METHOD_OUT_DIRECT, FILE_ANY_ACCESS)
+
+typedef struct PI5HEVC_NV12_IN {
+    unsigned int Slot, Stride, Left, Top, Width, Height; /* all but Slot and Stride even */
+} PI5HEVC_NV12_IN;
 
 /* Width a multiple of 128, height a multiple of 8. Luma is width*height bytes in columns
  * 128 wide; chroma (interleaved Cb, Cr) is half that, in columns of height/2 rows. */

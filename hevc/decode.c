@@ -9,17 +9,18 @@
 #include <intrin.h>
 #include "pi5hevc_ioctl.h"
 #include "decode.h"
+#include "validate.h"
 
 #define RPI_BFBASE 64
 #define RPI_BFNUM 68
 #define RPI_BFCONTROL 72
-#define RPI_STATUS 56
 #define RPI_PUWBASE 80
 #define RPI_PUWSTRIDE 84
 #define RPI_COEFFWBASE 88
 #define RPI_COEFFWSTRIDE 92
 #define RPI_CFBASE 108
 #define RPI_CFNUM 112
+#define RPI_STATUS 56
 #define RPI_CFSTATUS 116
 #define RPI_PURBASE 0x8000
 #define RPI_PURSTRIDE 0x8004
@@ -73,52 +74,70 @@ static VOID Release(BUF *buffer)
     RtlZeroMemory(buffer, sizeof(*buffer));
 }
 
-VOID DecodeFree(DECODER *d)
+static VOID SlotsFree(SESSION *session)
 {
     ULONG i;
-    d->Width = d->Height = 0;
+    for (i = 0; i < PI5HEVC_SLOTS; ++i) {
+        Release(&session->Slot[i].Luma);
+        Release(&session->Slot[i].Chroma);
+        Release(&session->Slot[i].Mv);
+        session->Slot[i].Valid = session->Slot[i].HasMv = FALSE;
+    }
+}
+
+VOID DecodeSessionFree(DECODER *d, SESSION *session)
+{
+    if (session->Width == 0) return;
+    session->Width = session->Height = 0;
+    InterlockedDecrement(&d->Sessions);
     /* A wedged decoder may still be writing: leak rather than hand its memory to someone else. */
+    if (!d->Wedged) SlotsFree(session);
+}
+
+VOID DecodeFree(DECODER *d)
+{
     if (d->Wedged) return;
     Release(&d->Command);
     Release(&d->Bits);
     Release(&d->Pu);
     Release(&d->Coeff);
-    for (i = 0; i < PI5HEVC_SLOTS; ++i) {
-        Release(&d->Slot[i].Luma);
-        Release(&d->Slot[i].Chroma);
-        Release(&d->Slot[i].Mv);
-        d->Slot[i].Valid = d->Slot[i].HasMv = FALSE;
-    }
 }
 
-NTSTATUS DecodeSession(DECODER *d, const PI5HEVC_SESSION_IN *in)
+NTSTATUS DecodeSession(DECODER *d, SESSION *session, const PI5HEVC_SESSION_IN *in)
 {
     ULONG i, width = in->Width, height = in->Height;
     SIZE_T luma, mv;
-    NTSTATUS status;
+    NTSTATUS status = STATUS_SUCCESS;
 
     if (d->Wedged) return STATUS_DEVICE_NOT_READY;
     if (width < 128 || width > PI5HEVC_MAX_WIDTH || (width & 127) ||
         height < 64 || height > PI5HEVC_MAX_HEIGHT || (height & 7)) return STATUS_INVALID_PARAMETER;
-    DecodeFree(d);
+    DecodeSessionFree(d, session);
+    if (InterlockedIncrement(&d->Sessions) > PI5HEVC_SESSIONS) {
+        InterlockedDecrement(&d->Sessions);
+        return STATUS_INSUFFICIENT_RESOURCES;
+    }
+    if (d->Command.Va == NULL) status = Allocate(&d->Command, PI5HEVC_MAX_COMMANDS * sizeof(ULONG64));
+    if (NT_SUCCESS(status) && d->Bits.Va == NULL) status = Allocate(&d->Bits, BITS_ALLOC);
+    if (NT_SUCCESS(status) && d->Pu.Va == NULL)
+        status = Allocate(&d->Pu, (SIZE_T)PI5HEVC_MAX_WIDTH * PI5HEVC_MAX_HEIGHT);
+    if (NT_SUCCESS(status) && d->Coeff.Va == NULL)
+        status = Allocate(&d->Coeff, (SIZE_T)PI5HEVC_MAX_WIDTH * PI5HEVC_MAX_HEIGHT * 2);
     luma = (SIZE_T)width * height;
     mv = (SIZE_T)width * (ALIGN_UP_BY(height, 64) >> 4);
-    status = Allocate(&d->Command, PI5HEVC_MAX_COMMANDS * sizeof(ULONG64));
-    if (NT_SUCCESS(status)) status = Allocate(&d->Bits, BITS_ALLOC);
-    if (NT_SUCCESS(status)) status = Allocate(&d->Pu, LARGER(luma, 2 * 1024 * 1024));
-    if (NT_SUCCESS(status)) status = Allocate(&d->Coeff, LARGER(luma * 2, 4 * 1024 * 1024));
     /* The hardware works in blocks of up to 64 rows: leave that much slack. */
     for (i = 0; i < PI5HEVC_SLOTS && NT_SUCCESS(status); ++i) {
-        status = Allocate(&d->Slot[i].Luma, luma + (SIZE_T)width * 64);
-        if (NT_SUCCESS(status)) status = Allocate(&d->Slot[i].Chroma, luma / 2 + (SIZE_T)width * 32);
-        if (NT_SUCCESS(status)) status = Allocate(&d->Slot[i].Mv, mv);
+        status = Allocate(&session->Slot[i].Luma, luma + (SIZE_T)width * 64);
+        if (NT_SUCCESS(status)) status = Allocate(&session->Slot[i].Chroma, luma / 2 + (SIZE_T)width * 32);
+        if (NT_SUCCESS(status)) status = Allocate(&session->Slot[i].Mv, mv);
     }
     if (!NT_SUCCESS(status)) {
-        DecodeFree(d);
+        SlotsFree(session);
+        InterlockedDecrement(&d->Sessions);
         return status;
     }
-    d->Width = width;
-    d->Height = height;
+    session->Width = width;
+    session->Height = height;
     return STATUS_SUCCESS;
 }
 
@@ -155,25 +174,18 @@ static BOOLEAN WaitFor(DECODER *d, ULONG bit, unsigned int *microseconds)
     }
 }
 
-static BOOLEAN AllowedRegister(ULONG r)
-{
-    static const ULONG single[] = { 0, 4, 8, 12, 16, 20, 24, 28, 48, 52, 56, 64, 68, 72, 96, 100, 104 };
-    ULONG i;
-    if (r & 3) return FALSE;
-    for (i = 0; i < RTL_NUMBER_OF(single); ++i)
-        if (r == single[i]) return TRUE;
-    /* Probability table, scaling factors, slice messages. None of them holds an address. */
-    return (r >= 0x1000 && r < 0x1100) || (r >= 0x2000 && r < 0x3000) || (r >= 0x4000 && r < 0x5000);
-}
-
 static NTSTATUS LoadCommands(DECODER *d, const PI5HEVC_DECODE_IN *in, const ULONG64 *commands)
 {
     PULONG64 out = (PULONG64)d->Command.Va;
+    PI5HEVC_GEOMETRY geometry = { 0 };
     BOOLEAN haveBase = FALSE;
     ULONG i;
+    geometry.width = in->FrameSize & 0xFFFF;
+    geometry.height = in->FrameSize >> 16;
     for (i = 0; i < in->CommandCount; ++i) {
-        ULONG r = (ULONG)commands[i], value = (ULONG)(commands[i] >> 32);
-        if (!AllowedRegister(r)) return STATUS_INVALID_PARAMETER;
+        const ULONG64 command = commands[i]; /* read once: what is checked is what is written */
+        ULONG r = (ULONG)command, value = (ULONG)(command >> 32);
+        if (!Pi5HevcRegisterOk(&geometry, r, value)) return STATUS_INVALID_PARAMETER;
         if (r == RPI_BFBASE) {
             if (value > in->BitstreamBytes / 64) return STATUS_INVALID_PARAMETER;
             value += (ULONG)(d->Bits.Pa >> 6);
@@ -184,6 +196,10 @@ static NTSTATUS LoadCommands(DECODER *d, const PI5HEVC_DECODE_IN *in, const ULON
         }
         out[i] = r | ((ULONG64)value << 32);
     }
+    /* The second phase must agree with the first about the picture. */
+    if (!geometry.log2Ctb || (in->Config2 & 0x3FF) != 0x88 || ((in->Config2 >> 10) & 7) != geometry.log2Ctb ||
+        in->HeightInCtbs != (geometry.height + (1u << geometry.log2Ctb) - 1) >> geometry.log2Ctb)
+        return STATUS_INVALID_PARAMETER;
     return STATUS_SUCCESS;
 }
 
@@ -241,17 +257,17 @@ static NTSTATUS Phase1(DECODER *d, const PI5HEVC_DECODE_IN *in, PI5HEVC_DECODE_O
 }
 
 /* Phase 2: reconstruct the picture. */
-static NTSTATUS Phase2(DECODER *d, const PI5HEVC_DECODE_IN *in, PI5HEVC_DECODE_OUT *out)
+static NTSTATUS Phase2(DECODER *d, SESSION *session, const PI5HEVC_DECODE_IN *in, PI5HEVC_DECODE_OUT *out)
 {
-    SLOT *current = &d->Slot[in->DstSlot];
-    SIZE_T lumaStride = (SIZE_T)d->Height * 128, chromaStride = lumaStride / 2;
-    SIZE_T mvStride = d->Width; /* a multiple of 128, so of 64 too */
+    SLOT *current = &session->Slot[in->DstSlot];
+    SIZE_T lumaStride = (SIZE_T)session->Height * 128, chromaStride = lumaStride / 2;
+    SIZE_T mvStride = session->Width; /* a multiple of 128, so of 64 too */
     ULONG64 col = 0;
     ULONG i;
 
     out->Stage = 2;
     if (in->ColSlot != 0xFFFFFFFF) {
-        const SLOT *slot = &d->Slot[in->ColSlot];
+        const SLOT *slot = &session->Slot[in->ColSlot];
         if (!slot->Valid || !slot->HasMv) return STATUS_INVALID_DEVICE_STATE;
         col = slot->Mv.Pa;
     }
@@ -268,7 +284,7 @@ static NTSTATUS Phase2(DECODER *d, const PI5HEVC_DECODE_IN *in, PI5HEVC_DECODE_O
     WriteAddress(d, RPI_OUTCBASE, current->Chroma.Pa);
     WriteLength(d, RPI_OUTCSTRIDE, chromaStride);
     for (i = 0; i < 16; ++i) {
-        const SLOT *ref = &d->Slot[in->RefSlot[i]];
+        const SLOT *ref = &session->Slot[in->RefSlot[i]];
         if (!ref->Valid) ref = current;
         WriteAddress(d, RPI_REFYBASE0 + i * 16, ref->Luma.Pa);
         WriteLength(d, RPI_REFYBASE0 + i * 16 + 4, lumaStride);
@@ -295,47 +311,84 @@ static NTSTATUS Phase2(DECODER *d, const PI5HEVC_DECODE_IN *in, PI5HEVC_DECODE_O
 }
 
 /* Hardware errors are reported in *out with a successful request, so user mode sees them. */
-NTSTATUS DecodeFrame(DECODER *d, const VOID *input, SIZE_T length, PI5HEVC_DECODE_OUT *out)
+NTSTATUS DecodeFrame(DECODER *d, SESSION *session, const VOID *input, SIZE_T length, PI5HEVC_DECODE_OUT *out)
 {
-    const PI5HEVC_DECODE_IN *in = input;
+    PI5HEVC_DECODE_IN header;
     const ULONG64 *commands;
     ULONG i, width, height;
     NTSTATUS status;
 
     if (d->Wedged) return STATUS_DEVICE_NOT_READY;
-    if (d->Width == 0) return STATUS_INVALID_DEVICE_STATE;
-    if (length < sizeof(*in) || in->CommandCount == 0 || in->CommandCount > PI5HEVC_MAX_COMMANDS ||
-        in->BitstreamBytes == 0 || in->BitstreamBytes > PI5HEVC_MAX_BITSTREAM ||
-        length != sizeof(*in) + (SIZE_T)in->CommandCount * sizeof(ULONG64) + in->BitstreamBytes)
+    if (session->Width == 0) return STATUS_INVALID_DEVICE_STATE;
+    if (length < sizeof(header)) return STATUS_INVALID_PARAMETER;
+    RtlCopyMemory(&header, input, sizeof(header));
+    if (header.CommandCount == 0 || header.CommandCount > PI5HEVC_MAX_COMMANDS ||
+        header.BitstreamBytes == 0 || header.BitstreamBytes > PI5HEVC_MAX_BITSTREAM ||
+        length != sizeof(header) + (SIZE_T)header.CommandCount * sizeof(ULONG64) + header.BitstreamBytes)
         return STATUS_INVALID_PARAMETER;
-    width = in->FrameSize & 0xFFFF;
-    height = in->FrameSize >> 16;
-    if (width == 0 || width > d->Width || height == 0 || height > d->Height ||
-        in->HeightInCtbs == 0 || in->HeightInCtbs > (d->Height + 15) / 16 ||
-        in->DstSlot >= PI5HEVC_SLOTS || (in->ColSlot != 0xFFFFFFFF && in->ColSlot >= PI5HEVC_SLOTS))
+    width = header.FrameSize & 0xFFFF;
+    height = header.FrameSize >> 16;
+    if (width == 0 || width > session->Width || height == 0 || height > session->Height ||
+        header.DstSlot >= PI5HEVC_SLOTS || (header.ColSlot != 0xFFFFFFFF && header.ColSlot >= PI5HEVC_SLOTS))
         return STATUS_INVALID_PARAMETER;
     for (i = 0; i < 16; ++i)
-        if (in->RefSlot[i] >= PI5HEVC_SLOTS) return STATUS_INVALID_PARAMETER;
+        if (header.RefSlot[i] >= PI5HEVC_SLOTS) return STATUS_INVALID_PARAMETER;
 
-    commands = (const ULONG64 *)(in + 1);
-    status = LoadCommands(d, in, commands);
+    commands = (const ULONG64 *)((const UCHAR *)input + sizeof(header));
+    status = LoadCommands(d, &header, commands);
     if (!NT_SUCCESS(status)) return status;
-    RtlCopyMemory(d->Bits.Va, commands + in->CommandCount, in->BitstreamBytes);
-    d->Slot[in->DstSlot].Valid = FALSE;
+    RtlCopyMemory(d->Bits.Va, commands + header.CommandCount, header.BitstreamBytes);
+    session->Slot[header.DstSlot].Valid = FALSE;
 
-    status = Phase1(d, in, out);
-    if (NT_SUCCESS(status)) status = Phase2(d, in, out);
+    status = Phase1(d, &header, out);
+    if (NT_SUCCESS(status)) status = Phase2(d, session, &header, out);
     out->Ok = NT_SUCCESS(status);
     return out->Ok || out->TimedOut || status == STATUS_DEVICE_DATA_ERROR ? STATUS_SUCCESS : status;
 }
 
-NTSTATUS DecodeRead(DECODER *d, ULONG slot, PUCHAR output, SIZE_T length)
+static BOOLEAN Readable(const DECODER *d, const SESSION *session, ULONG slot)
 {
-    SIZE_T luma = (SIZE_T)d->Width * d->Height;
-    if (d->Wedged) return STATUS_DEVICE_NOT_READY;
-    if (d->Width == 0 || slot >= PI5HEVC_SLOTS || !d->Slot[slot].Valid) return STATUS_INVALID_DEVICE_STATE;
+    return !d->Wedged && session->Width != 0 && slot < PI5HEVC_SLOTS && session->Slot[slot].Valid;
+}
+
+NTSTATUS DecodeRead(DECODER *d, SESSION *session, ULONG slot, PUCHAR output, SIZE_T length)
+{
+    SIZE_T luma = (SIZE_T)session->Width * session->Height;
+    if (!Readable(d, session, slot)) return STATUS_INVALID_DEVICE_STATE;
     if (length != luma + luma / 2) return STATUS_INVALID_BUFFER_SIZE;
-    RtlCopyMemory(output, d->Slot[slot].Luma.Va, luma);
-    RtlCopyMemory(output + luma, d->Slot[slot].Chroma.Va, luma / 2);
+    RtlCopyMemory(output, session->Slot[slot].Luma.Va, luma);
+    RtlCopyMemory(output + luma, session->Slot[slot].Chroma.Va, luma / 2);
+    return STATUS_SUCCESS;
+}
+
+/* rows of a plane kept in columns 128 bytes wide, columnRows rows each, to ordinary rows. */
+static VOID Linear(PUCHAR out, SIZE_T stride, const UCHAR *in, SIZE_T columnRows,
+                   ULONG left, ULONG top, ULONG width, ULONG rows)
+{
+    ULONG x, y, run;
+    for (y = 0; y < rows; ++y) {
+        for (x = 0; x < width; x += run) {
+            ULONG from = left + x;
+            run = 128 - (from & 127);
+            if (run > width - x) run = width - x;
+            RtlCopyMemory(out + (SIZE_T)y * stride + x,
+                          in + (SIZE_T)(from / 128) * columnRows * 128 + (SIZE_T)(top + y) * 128 + (from & 127), run);
+        }
+    }
+}
+
+NTSTATUS DecodeReadNv12(DECODER *d, SESSION *session, const PI5HEVC_NV12_IN *in, PUCHAR output, SIZE_T length)
+{
+    if (!Readable(d, session, in->Slot)) return STATUS_INVALID_DEVICE_STATE;
+    if ((in->Left | in->Top | in->Width | in->Height) & 1) return STATUS_INVALID_PARAMETER;
+    if (in->Width == 0 || in->Width > session->Width || in->Left > session->Width - in->Width ||
+        in->Height == 0 || in->Height > session->Height || in->Top > session->Height - in->Height ||
+        in->Stride < in->Width || in->Stride > 4 * PI5HEVC_MAX_WIDTH ||
+        length < (SIZE_T)in->Stride * (in->Height + in->Height / 2))
+        return STATUS_INVALID_PARAMETER;
+    Linear(output, in->Stride, session->Slot[in->Slot].Luma.Va, session->Height,
+           in->Left, in->Top, in->Width, in->Height);
+    Linear(output + (SIZE_T)in->Stride * in->Height, in->Stride, session->Slot[in->Slot].Chroma.Va,
+           session->Height / 2, in->Left, in->Top / 2, in->Width, in->Height / 2);
     return STATUS_SUCCESS;
 }

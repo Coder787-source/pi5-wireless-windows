@@ -1,14 +1,15 @@
 // SPDX-License-Identifier: GPL-2.0
 // A Windows port of Linux's Raspberry Pi HEVC decoder (hevc_d, Copyright (C) Raspberry
 // Pi Ltd). At start it powers the block up through the firmware mailbox, reads its version,
-// puts the clock back and records that in Services\pi5hevc\Parameters. Administrators can
-// then decode frames through \\.\Pi5Hevc (pi5hevc_ioctl.h, decode.c).
+// puts the clock back and records that in Services\pi5hevc\Parameters. The signed-in person's
+// programs can then decode frames through \\.\Pi5Hevc (pi5hevc_ioctl.h, decode.c).
 #include <ntddk.h>
 #include <wdf.h>
 #include "pi5hevc_ioctl.h"
 #include "decode.h"
 
 WDF_DECLARE_CONTEXT_TYPE_WITH_NAME(DECODER, DecoderOf)
+WDF_DECLARE_CONTEXT_TYPE_WITH_NAME(SESSION, SessionOf)
 
 #define HEVC_CLOCK_ID 11
 #define RPI_VERSION 60
@@ -26,6 +27,8 @@ DRIVER_INITIALIZE DriverEntry;
 EVT_WDF_DRIVER_DEVICE_ADD EvtDeviceAdd;
 EVT_WDF_DEVICE_PREPARE_HARDWARE EvtPrepareHardware;
 EVT_WDF_DEVICE_RELEASE_HARDWARE EvtReleaseHardware;
+EVT_WDF_DEVICE_D0_ENTRY EvtD0Entry;
+EVT_WDF_FILE_CLOSE EvtFileClose;
 EVT_WDF_IO_QUEUE_IO_DEVICE_CONTROL EvtDeviceControl;
 
 static void Record(WDFKEY key, PCWSTR name, ULONG value)
@@ -206,12 +209,30 @@ static NTSTATUS ClockOn(VOID)
     return status;
 }
 
+/* The clock is lost over sleep. */
+_Use_decl_annotations_
+NTSTATUS EvtD0Entry(WDFDEVICE device, WDF_POWER_DEVICE_STATE previous)
+{
+    UNREFERENCED_PARAMETER(previous);
+    DecoderOf(device)->ClockStale = TRUE;
+    return STATUS_SUCCESS;
+}
+
+/* Close, not cleanup: by now no request of this handle can still be running. */
+_Use_decl_annotations_
+VOID EvtFileClose(WDFFILEOBJECT file)
+{
+    DecodeSessionFree(DecoderOf(WdfFileObjectGetDevice(file)), SessionOf(file));
+}
+
 _Use_decl_annotations_
 VOID EvtDeviceControl(WDFQUEUE queue, WDFREQUEST request, size_t outputLength, size_t inputLength, ULONG code)
 {
     DECODER *decoder = DecoderOf(WdfIoQueueGetDevice(queue));
     PVOID input = NULL, output = NULL;
     size_t length = 0, returned = 0;
+    WDFFILEOBJECT file;
+    SESSION *session;
     NTSTATUS status;
 
     UNREFERENCED_PARAMETER(outputLength);
@@ -220,22 +241,29 @@ VOID EvtDeviceControl(WDFQUEUE queue, WDFREQUEST request, size_t outputLength, s
         status = STATUS_DEVICE_NOT_READY;
         goto done;
     }
+    file = WdfRequestGetFileObject(request);
+    if (file == NULL) {
+        status = STATUS_INVALID_DEVICE_REQUEST;
+        goto done;
+    }
+    session = SessionOf(file);
     status = WdfRequestRetrieveInputBuffer(request, sizeof(ULONG), &input, &length);
     if (!NT_SUCCESS(status)) goto done;
+    if (decoder->ClockStale && (code == IOCTL_PI5HEVC_SESSION || code == IOCTL_PI5HEVC_DECODE)) {
+        status = ClockOn();
+        if (!NT_SUCCESS(status)) goto done;
+        decoder->ClockStale = FALSE;
+    }
 
     if (code == IOCTL_PI5HEVC_SESSION) {
         if (length != sizeof(PI5HEVC_SESSION_IN)) status = STATUS_INVALID_PARAMETER;
-        else {
-            status = ClockOn();
-            if (NT_SUCCESS(status)) status = DecodeSession(decoder, input);
-        }
+        else status = DecodeSession(decoder, session, input);
     } else if (code == IOCTL_PI5HEVC_DECODE) {
         PI5HEVC_DECODE_OUT result = { 0 };
         status = WdfRequestRetrieveOutputBuffer(request, sizeof(result), &output, NULL);
         if (!NT_SUCCESS(status)) goto done;
         /* Buffered: input and output are the same memory, so the result goes in last. */
-        status = ClockOn();
-        if (NT_SUCCESS(status)) status = DecodeFrame(decoder, input, length, &result);
+        status = DecodeFrame(decoder, session, input, length, &result);
         if (NT_SUCCESS(status)) {
             RtlCopyMemory(output, &result, sizeof(result));
             returned = sizeof(result);
@@ -244,7 +272,13 @@ VOID EvtDeviceControl(WDFQUEUE queue, WDFREQUEST request, size_t outputLength, s
         ULONG slot = *(const ULONG *)input;
         size_t size = 0;
         status = WdfRequestRetrieveOutputBuffer(request, 1, &output, &size);
-        if (NT_SUCCESS(status)) status = DecodeRead(decoder, slot, output, size);
+        if (NT_SUCCESS(status)) status = DecodeRead(decoder, session, slot, output, size);
+        if (NT_SUCCESS(status)) returned = size;
+    } else if (code == IOCTL_PI5HEVC_READ_NV12) {
+        size_t size = 0;
+        if (length != sizeof(PI5HEVC_NV12_IN)) status = STATUS_INVALID_PARAMETER;
+        else status = WdfRequestRetrieveOutputBuffer(request, 1, &output, &size);
+        if (NT_SUCCESS(status)) status = DecodeReadNv12(decoder, session, input, output, size);
         if (NT_SUCCESS(status)) returned = size;
     } else {
         status = STATUS_INVALID_DEVICE_REQUEST;
@@ -258,6 +292,7 @@ NTSTATUS EvtDeviceAdd(WDFDRIVER driver, PWDFDEVICE_INIT init)
 {
     UNICODE_STRING name, link, security;
     WDF_PNPPOWER_EVENT_CALLBACKS pnp;
+    WDF_FILEOBJECT_CONFIG files;
     WDF_OBJECT_ATTRIBUTES attributes;
     WDF_IO_QUEUE_CONFIG queue;
     WDFDEVICE device;
@@ -266,16 +301,20 @@ NTSTATUS EvtDeviceAdd(WDFDRIVER driver, PWDFDEVICE_INIT init)
     UNREFERENCED_PARAMETER(driver);
     RtlInitUnicodeString(&name, L"\\Device\\Pi5Hevc");
     RtlInitUnicodeString(&link, L"\\DosDevices\\Pi5Hevc");
-    RtlInitUnicodeString(&security, L"D:P(A;;GA;;;SY)(A;;GA;;;BA)"); /* system and administrators */
+    RtlInitUnicodeString(&security, L"D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GRGW;;;IU)(A;;GRGW;;;AC)"); /* and apps of the person signed in */
     WDF_PNPPOWER_EVENT_CALLBACKS_INIT(&pnp);
     pnp.EvtDevicePrepareHardware = EvtPrepareHardware;
     pnp.EvtDeviceReleaseHardware = EvtReleaseHardware;
+    pnp.EvtDeviceD0Entry = EvtD0Entry;
     WdfDeviceInitSetPnpPowerEventCallbacks(init, &pnp);
     status = WdfDeviceInitAssignName(init, &name);
     if (!NT_SUCCESS(status)) return status;
     status = WdfDeviceInitAssignSDDLString(init, &security);
     if (!NT_SUCCESS(status)) return status;
     WdfDeviceInitSetCharacteristics(init, FILE_DEVICE_SECURE_OPEN, TRUE);
+    WDF_FILEOBJECT_CONFIG_INIT(&files, WDF_NO_EVENT_CALLBACK, EvtFileClose, WDF_NO_EVENT_CALLBACK);
+    WDF_OBJECT_ATTRIBUTES_INIT_CONTEXT_TYPE(&attributes, SESSION);
+    WdfDeviceInitSetFileObjectConfig(init, &files, &attributes);
 
     WDF_OBJECT_ATTRIBUTES_INIT_CONTEXT_TYPE(&attributes, DECODER);
     attributes.ExecutionLevel = WdfExecutionLevelPassive;

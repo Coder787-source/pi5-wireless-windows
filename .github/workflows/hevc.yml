@@ -69,6 +69,12 @@ jobs:
             "/LIBPATH:$($t.MsvcRoot)\lib\arm64" "/LIBPATH:$($t.KitLib)\um\arm64" "/LIBPATH:$($t.KitLib)\ucrt\arm64"
           if ($LASTEXITCODE) { throw 'test tool did not build' }
           Copy-Item hevc\test\*.job tool
+          & $t.ClExe /nologo /W3 /WX /O2 /MT /std:c11 /D_CRT_SECURE_NO_WARNINGS /external:anglebrackets /external:W0 /Ihevc\user\compat /Ihevc\user `
+            "/external:I$($t.MsvcRoot)\include" "/external:I$($t.KitInc)\um" "/external:I$($t.KitInc)\shared" "/external:I$($t.KitInc)\ucrt" `
+            /Fotool\ hevc\tool\pi5hevcdec.c hevc\user\h265parse.c hevc\user\h265dec.c hevc\user\cmdgen.c /link /MACHINE:ARM64 /OUT:tool\pi5hevcdec.exe bcrypt.lib `
+            "/LIBPATH:$($t.MsvcRoot)\lib\arm64" "/LIBPATH:$($t.KitLib)\um\arm64" "/LIBPATH:$($t.KitLib)\ucrt\arm64"
+          if ($LASTEXITCODE) { throw 'decoder tool did not build' }
+          Copy-Item hevc\test\clips\* tool
           Copy-Item hevc\pi5hevc.inf, hevc\LICENSE out
           $cert = New-SelfSignedCertificate -Type CodeSigningCert -Subject 'CN=Pi 5 HEVC test build' `
             -CertStoreLocation Cert:\CurrentUser\My -HashAlgorithm SHA256 -NotAfter (Get-Date).AddYears(5)

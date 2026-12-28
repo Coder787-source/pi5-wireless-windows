@@ -5,18 +5,27 @@
 typedef struct BUF { PUCHAR Va; ULONG64 Pa; SIZE_T Size; } BUF;
 typedef struct SLOT { BUF Luma, Chroma, Mv; BOOLEAN Valid, HasMv; } SLOT;
 
+/* One per device: the hardware and the scratch memory only one picture uses at a time. */
 typedef struct DECODER {
     PUCHAR Hevc, Intc; /* mapped registers */
     SIZE_T HevcLength, IntcLength;
-    ULONG Width, Height; /* 0: no session */
     BUF Command, Bits, Pu, Coeff;
-    SLOT Slot[PI5HEVC_SLOTS];
-    BOOLEAN Wedged; /* the hardware stopped answering: its buffers must stay allocated */
+    LONG volatile Sessions;
+    BOOLEAN ClockStale; /* switch the clock on before the next picture */
+    BOOLEAN Wedged;     /* the hardware stopped answering: its memory must stay allocated */
 } DECODER;
 
-NTSTATUS DecodeSession(DECODER *decoder, const PI5HEVC_SESSION_IN *in);
-NTSTATUS DecodeFrame(DECODER *decoder, const VOID *input, SIZE_T length, PI5HEVC_DECODE_OUT *out);
-NTSTATUS DecodeRead(DECODER *decoder, ULONG slot, PUCHAR output, SIZE_T length);
+/* One per open handle: its pictures. */
+typedef struct SESSION {
+    ULONG Width, Height; /* 0: none */
+    SLOT Slot[PI5HEVC_SLOTS];
+} SESSION;
+
+NTSTATUS DecodeSession(DECODER *decoder, SESSION *session, const PI5HEVC_SESSION_IN *in);
+NTSTATUS DecodeFrame(DECODER *decoder, SESSION *session, const VOID *input, SIZE_T length, PI5HEVC_DECODE_OUT *out);
+NTSTATUS DecodeRead(DECODER *decoder, SESSION *session, ULONG slot, PUCHAR output, SIZE_T length);
+NTSTATUS DecodeReadNv12(DECODER *decoder, SESSION *session, const PI5HEVC_NV12_IN *in, PUCHAR output, SIZE_T length);
+VOID DecodeSessionFree(DECODER *decoder, SESSION *session);
 VOID DecodeFree(DECODER *decoder);
 
 #endif
