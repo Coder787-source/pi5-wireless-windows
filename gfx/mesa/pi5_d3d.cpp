@@ -6,10 +6,23 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
+#include <stdarg.h>
 
 #define SIZE_ 256
 
 static void say(const char *s) { printf("%s\n", s); fflush(stdout); }
+/* Own output handle: a driver must not be able to silence the test. */
+static HANDLE out;
+static int print_out(const char *format, ...)
+{
+    char text[2048]; va_list ap; DWORD done;
+    va_start(ap, format); int n = vsnprintf(text, sizeof(text), format, ap); va_end(ap);
+    if (n > (int)sizeof(text) - 1) n = sizeof(text) - 1;
+    if (n > 0) WriteFile(out, text, n, &done, NULL);
+    return n;
+}
+#define printf print_out
+
 static int fail(const char *what, HRESULT hr) { printf("FAIL: %s 0x%08lx\n", what, (unsigned long)hr); fflush(stdout); return 1; }
 
 static LONG WINAPI crashed(EXCEPTION_POINTERS *e)
@@ -54,11 +67,14 @@ static const char shader[] =
 
 int main(int argc, char **argv)
 {
+    DuplicateHandle(GetCurrentProcess(), GetStdHandle(STD_OUTPUT_HANDLE), GetCurrentProcess(), &out,
+                    0, FALSE, DUPLICATE_SAME_ACCESS);
     SetUnhandledExceptionFilter(crashed);
     AddVectoredExceptionHandler(1, debug_text);
     /* Ask the installed driver's switch DLL for Mesa; "base" keeps the original. */
     bool base = argc > 1 && !strcmp(argv[1], "base");
     if (!base) SetEnvironmentVariableA("PI5_MESA", "1");
+    if (!base && argc > 1) SetEnvironmentVariableA("PI5_MESA_DDI", argv[1]); /* 10.0 to 11.2 */
     IDXGIFactory1 *factory = NULL; IDXGIAdapter1 *adapter = NULL, *each;
     HRESULT hr = CreateDXGIFactory1(__uuidof(IDXGIFactory1), (void **)&factory);
     if (FAILED(hr)) return fail("CreateDXGIFactory1", hr);

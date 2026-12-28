@@ -37,7 +37,7 @@ index de22b37..79b5917 100644
  
     return true;
 diff --git a/src/gallium/drivers/v3d/v3d_fence.c b/src/gallium/drivers/v3d/v3d_fence.c
-index 0d5ee83..c6a1711 100644
+index 0d5ee83..b167a2d 100644
 --- a/src/gallium/drivers/v3d/v3d_fence.c
 +++ b/src/gallium/drivers/v3d/v3d_fence.c
 @@ -35,6 +35,9 @@
@@ -50,11 +50,54 @@ index 0d5ee83..c6a1711 100644
  
  #include "util/perf/cpu_trace.h"
  #include "util/u_inlines.h"
+@@ -43,6 +46,12 @@
+ #include "v3d_context.h"
+ #include "v3d_bufmgr.h"
+ 
++#ifdef _WIN32
++/* Device and fence numbers come from the Windows winsys, not the C runtime:
++ * close() here would close an unrelated file of the host program. */
++#define close(fd) ((void)(fd))
++#endif
++
+ struct v3d_fence {
+         struct pipe_reference reference;
+         int fd;
+diff --git a/src/gallium/drivers/v3d/v3d_job.c b/src/gallium/drivers/v3d/v3d_job.c
+index 229754c..75f1cf4 100644
+--- a/src/gallium/drivers/v3d/v3d_job.c
++++ b/src/gallium/drivers/v3d/v3d_job.c
+@@ -39,6 +39,12 @@
+ #include "util/set.h"
+ #include "broadcom/clif/clif_dump.h"
+ 
++#ifdef _WIN32
++/* Device and fence numbers come from the Windows winsys, not the C runtime:
++ * close() here would close an unrelated file of the host program. */
++#define close(fd) ((void)(fd))
++#endif
++
+ void
+ v3d_job_free(struct v3d_context *v3d, struct v3d_job *job)
+ {
 diff --git a/src/gallium/drivers/v3d/v3d_resource.c b/src/gallium/drivers/v3d/v3d_resource.c
-index 33df0d0..1066919 100644
+index 33df0d0..287c8b6 100644
 --- a/src/gallium/drivers/v3d/v3d_resource.c
 +++ b/src/gallium/drivers/v3d/v3d_resource.c
-@@ -465,7 +465,12 @@ v3d_resource_get_handle(struct pipe_screen *pscreen,
+@@ -41,6 +41,12 @@
+ /* The packets used here the same across V3D versions. */
+ #include "broadcom/cle/v3d_packet_v42_pack.h"
+ 
++#ifdef _WIN32
++/* Device and fence numbers come from the Windows winsys, not the C runtime:
++ * close() here would close an unrelated file of the host program. */
++#define close(fd) ((void)(fd))
++#endif
++
+ static void
+ v3d_debug_resource_layout(struct v3d_resource *rsc, const char *caller)
+ {
+@@ -465,7 +471,12 @@ v3d_resource_get_handle(struct pipe_screen *pscreen,
  
          switch (whandle->type) {
          case WINSYS_HANDLE_TYPE_SHARED:
@@ -68,7 +111,7 @@ index 33df0d0..1066919 100644
          case WINSYS_HANDLE_TYPE_KMS:
                  if (screen->ro) {
                          if (renderonly_get_handle(rsc->scanout, whandle)) {
-@@ -474,11 +479,14 @@ v3d_resource_get_handle(struct pipe_screen *pscreen,
+@@ -474,11 +485,14 @@ v3d_resource_get_handle(struct pipe_screen *pscreen,
                          }
                          return false;
                  }
@@ -86,7 +129,7 @@ index 33df0d0..1066919 100644
          }
  
          return false;
-@@ -889,8 +897,8 @@ v3d_resource_create_with_modifiers(struct pipe_screen *pscreen,
+@@ -889,8 +903,8 @@ v3d_resource_create_with_modifiers(struct pipe_screen *pscreen,
                          goto fail;
                  }
                  assert(handle.type == WINSYS_HANDLE_TYPE_FD);
@@ -97,7 +140,7 @@ index 33df0d0..1066919 100644
  
                  if (!rsc->bo)
                          goto fail;
-@@ -961,10 +969,10 @@ v3d_resource_from_handle(struct pipe_screen *pscreen,
+@@ -961,10 +975,10 @@ v3d_resource_from_handle(struct pipe_screen *pscreen,
  
          switch (whandle->type) {
          case WINSYS_HANDLE_TYPE_SHARED:
@@ -111,10 +154,23 @@ index 33df0d0..1066919 100644
          default:
                  mesa_loge("Attempt to import unsupported handle type %d",
 diff --git a/src/gallium/drivers/v3d/v3d_screen.c b/src/gallium/drivers/v3d/v3d_screen.c
-index ac7b2bf..8a25409 100644
+index ac7b2bf..fc8a17c 100644
 --- a/src/gallium/drivers/v3d/v3d_screen.c
 +++ b/src/gallium/drivers/v3d/v3d_screen.c
-@@ -792,6 +792,8 @@ v3d_screen_create(int fd, const struct pipe_screen_config *config,
+@@ -48,6 +48,12 @@
+ #include "compiler/v3d_compiler.h"
+ #include "drm-uapi/drm_fourcc.h"
+ 
++#ifdef _WIN32
++/* Device and fence numbers come from the Windows winsys, not the C runtime:
++ * close() here would close an unrelated file of the host program. */
++#define close(fd) ((void)(fd))
++#endif
++
+ const char *
+ v3d_screen_get_name(struct pipe_screen *pscreen)
+ {
+@@ -792,6 +798,8 @@ v3d_screen_create(int fd, const struct pipe_screen_config *config,
          screen->ro = ro;
  
          list_inithead(&screen->bo_cache.time_list);
@@ -124,10 +180,75 @@ index ac7b2bf..8a25409 100644
          screen->bo_handles = util_hash_table_create_ptr_keys();
  
 diff --git a/src/gallium/frontends/d3d10umd/Adapter.cpp b/src/gallium/frontends/d3d10umd/Adapter.cpp
-index b9d75f8..c846507 100644
+index b9d75f8..257eb15 100644
 --- a/src/gallium/frontends/d3d10umd/Adapter.cpp
 +++ b/src/gallium/frontends/d3d10umd/Adapter.cpp
-@@ -262,10 +262,13 @@ GetCaps(D3D10DDI_HADAPTER hAdapter,
+@@ -198,6 +198,22 @@ SupportedDDIInterfaceVersions11_1[] = {
+  * ----------------------------------------------------------------------
+  */
+ 
++#ifdef PI5_V3D
++/* Newest driver interface to offer Windows: PI5_MESA_DDI=10.0, 10.1, 11.0,
++ * 11.1 or 11.2. V3D has no tessellation, so this never raises the feature
++ * level above 10_1. */
++static unsigned
++OfferedInterface()
++{
++   char value[8];
++   DWORD n = GetEnvironmentVariableA("PI5_MESA_DDI", value, sizeof value);
++   if (n == 4 && value[2] == '.' && value[0] == '1' && (value[1] == '0' || value[1] == '1') &&
++       value[3] >= '0' && value[3] <= '2')
++      return (value[1] - '0') * 10 + (value[3] - '0');
++   return 1;
++}
++#endif
++
+ static HRESULT APIENTRY
+ GetSupportedVersions(D3D10DDI_HADAPTER hAdapter,
+                      UINT32 *puEntries,
+@@ -211,6 +227,32 @@ GetSupportedVersions(D3D10DDI_HADAPTER hAdapter,
+       entry_count += ARRAYSIZE(SupportedDDIInterfaceVersions11_1);
+ #endif
+ 
++#ifdef PI5_V3D
++   {
++      const unsigned offered = OfferedInterface();
++      const UINT32 limit = offered == 0 ? 3 : offered < 10 ? 6 : offered == 10 ? 8 :
++                           offered == 11 ? 9 : 10;
++      if (entry_count > limit)
++         entry_count = limit;
++      if (pSupportedDDIInterfaceVersions) {
++         if (*puEntries < entry_count)
++            return E_OUTOFMEMORY;
++         for (UINT32 i = 0; i < entry_count; i++)
++#if SUPPORT_D3D11_1
++            pSupportedDDIInterfaceVersions[i] =
++               i < ARRAYSIZE(SupportedDDIInterfaceVersionsBase) ?
++                  SupportedDDIInterfaceVersionsBase[i] :
++                  SupportedDDIInterfaceVersions11_1[i - ARRAYSIZE(SupportedDDIInterfaceVersionsBase)];
++#else
++            pSupportedDDIInterfaceVersions[i] = SupportedDDIInterfaceVersionsBase[i];
++#endif
++      }
++      *puEntries = entry_count;
++      DebugPrintf("offering %u interface versions\n", (unsigned)entry_count);
++      return S_OK;
++   }
++#endif
++
+    if (pSupportedDDIInterfaceVersions &&
+        *puEntries < entry_count) {
+       return E_OUTOFMEMORY;
+@@ -250,7 +292,7 @@ static HRESULT APIENTRY
+ GetCaps(D3D10DDI_HADAPTER hAdapter,
+         const D3D10_2DDIARG_GETCAPS *pData)
+ {
+-   LOG_ENTRYPOINT();
++   DebugPrintf("GetCaps type %u size %u\n", (unsigned)pData->Type, (unsigned)pData->DataSize);
+    memset(pData->pData, 0, pData->DataSize);
+    switch (pData->Type) {
+ #if SUPPORT_D3D11
+@@ -262,10 +304,17 @@ GetCaps(D3D10DDI_HADAPTER hAdapter,
              D3D11DDI_ENCODE_3DPIPELINESUPPORT_CAP(
                 D3D11DDI_3DPIPELINELEVEL_10_0) |
              D3D11DDI_ENCODE_3DPIPELINESUPPORT_CAP(
@@ -141,11 +262,15 @@ index b9d75f8..c846507 100644
 +               D3D11DDI_3DPIPELINELEVEL_11_0)
 +#endif
 +            ;
++#ifdef PI5_V3D
++         if (OfferedInterface() == 0)
++            pipeline_caps = D3D11DDI_ENCODE_3DPIPELINESUPPORT_CAP(D3D11DDI_3DPIPELINELEVEL_10_0);
++#endif
 +#if SUPPORT_D3D11_1 && !defined(PI5_V3D)
           if (ExposeD3D11_1()) {
              pipeline_caps |= D3D11DDI_ENCODE_3DPIPELINESUPPORT_CAP(
                 D3D11_1DDI_3DPIPELINELEVEL_11_1);
-@@ -327,6 +330,7 @@ OpenAdapter10_2(__inout D3D10DDIARG_OPENADAPTER *pOpenData)   // IN
+@@ -327,6 +376,7 @@ OpenAdapter10_2(__inout D3D10DDIARG_OPENADAPTER *pOpenData)   // IN
  {
     LOG_ENTRYPOINT();
  
@@ -194,6 +319,31 @@ index 4697c86..69a67ba 100644
  #define LOG_ENTRYPOINT() DebugPrintf("%s\n", __func__)
  #else
  #define LOG_ENTRYPOINT() (void)0
+diff --git a/src/gallium/frontends/d3d10umd/Device.cpp b/src/gallium/frontends/d3d10umd/Device.cpp
+index c4014ce..89d4cd9 100644
+--- a/src/gallium/frontends/d3d10umd/Device.cpp
++++ b/src/gallium/frontends/d3d10umd/Device.cpp
+@@ -930,6 +930,8 @@ CreateDevice(D3D10DDI_HADAPTER hAdapter,                 // IN
+    LOG_ENTRYPOINT();
+ 
+ 
++   DebugPrintf("CreateDevice interface 0x%08x version 0x%08x flags 0x%x\n",
++               pCreateData->Interface, pCreateData->Version, pCreateData->Flags);
+    switch (pCreateData->Interface) {
+    case D3D10_0_DDI_INTERFACE_VERSION:
+    case D3D10_0_x_DDI_INTERFACE_VERSION:
+diff --git a/src/gallium/frontends/d3d10umd/State.h b/src/gallium/frontends/d3d10umd/State.h
+index f64ce99..c0a4e7a 100644
+--- a/src/gallium/frontends/d3d10umd/State.h
++++ b/src/gallium/frontends/d3d10umd/State.h
+@@ -238,6 +238,7 @@ SetErrorAt(D3D10DDI_HDEVICE hDevice, HRESULT hr,
+           hr == D3DDDIERR_DEVICEREMOVED) {
+          gdikmt_device_record_runtime_reset(&pDevice->device.base);
+       }
++      DebugPrintf("SetError 0x%08x from %s:%u\n", (unsigned)hr, function, line);
+       pDevice->UMCallbacks.pfnSetErrorCb(pDevice->hRTCoreLayer, hr);
+    }
+ }
 diff --git a/src/gallium/frontends/d3d10umd/YttriumStubs.cpp b/src/gallium/frontends/d3d10umd/YttriumStubs.cpp
 index ae646cf..08e3bf2 100644
 --- a/src/gallium/frontends/d3d10umd/YttriumStubs.cpp
