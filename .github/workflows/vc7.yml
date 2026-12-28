@@ -81,6 +81,14 @@ jobs:
             if ($LASTEXITCODE) { throw "$n did not link" }
           }
           "PI5_GUARD_SYS=$PWD\res\pi5vc7guard.sys" >> $env:GITHUB_ENV
+          # The adapted files, checked with the driver's own options before the long build.
+          foreach ($n in 'pi5_gpu', 'dxgk_entry_m1', 'vc7_node0', 'vc7_mbox') {
+            & $t.ClExe /nologo /Zs /W4 /WX /wd4201 /wd4214 /wd4324 /O2 /kernel /utf-8 /D_ARM64_ /DARM64 /D_WIN64 /D_UNICODE /DUNICODE `
+              /DRASPUTWIN_PURE_WDM /DNTDDI_VERSION=0x0A000010 /DDXGKDDI_INTERFACE_VERSION=0xC004 /external:anglebrackets /external:W0 `
+              /Irw\drivers\vc7km /Irw\drivers\include "/external:I$($t.MsvcRoot)\include" "/external:I$($t.KitInc)\km" `
+              "/external:I$($t.KitInc)\shared" "/external:I$($t.KitInc)\ucrt" "/external:I$($t.KitInc)\km\crt" "rw\drivers\vc7km\$n.c"
+            if ($LASTEXITCODE) { throw "$n does not compile" }
+          }
           powershell -NoProfile -ExecutionPolicy Bypass -File .\rw\tools\windows\New-DriverSigningCert.ps1 -InstallLocalTrust
           if ($LASTEXITCODE) { throw 'certificate failed' }
           $cert = Get-ChildItem Cert:\LocalMachine\My | Where-Object Subject -eq 'CN=Pi 5 graphics test build' | Select-Object -First 1
