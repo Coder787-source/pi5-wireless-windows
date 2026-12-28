@@ -1,76 +1,91 @@
 <#  Switches a Raspberry Pi 5 running Windows from rpi5-uefi to RasPutWin's graphics driver.
     Nothing else is replaced except the mailbox driver, which gains one request.
-      -Remove   go back to the previous graphics driver
-      -Keep     keep it: stops the start-up check that would undo it automatically
-      -Check    used by the start-up task  #>
-param([switch]$Remove, [switch]$Keep, [switch]$Check)
+      -Prepare  step 1: mailbox driver, turn the separate GPU device off. Then restart.
+      -Install  step 2: the graphics driver itself
+      -Keep     stop the start-up check that would undo it automatically
+      -Remove   go back to the previous graphics driver. Then restart.
+      -Check    used by the start-up task
+    "previous" must hold a signed, already trusted copy of the current graphics driver.  #>
+param([switch]$Prepare, [switch]$Install, [switch]$Keep, [switch]$Remove, [switch]$Check)
 $ErrorActionPreference = 'Stop'
 if ($env:PROCESSOR_ARCHITECTURE -ne 'ARM64') { throw 'Run this on the Raspberry Pi 5.' }
-if (!([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole('Administrators')) { throw 'Run this as administrator.' }
+$me = [Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()
+if (!$me.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) { throw 'Run this as administrator.' }
 $here = $PSScriptRoot
 $log = Join-Path $here 'graphics-log.txt'
 $task = 'Pi5GraphicsCheck'
-$count = Join-Path $here 'starts.txt'
 $display = 'ACPI\RPI1001\0'
 $gpu = 'ACPI\RPI1000\0'
+$trip = 'HKLM:\SYSTEM\CurrentControlSet\Services\pi5vc7res\Parameters'
+$saved = Join-Path $here 'store-copy'
 function Say($text) { $line = "$(Get-Date -Format s) $text"; Add-Content $log $line; Write-Host $line }
-function Run($exe, [string[]]$arguments) {
-    $o = & $exe @arguments 2>&1; $code = $LASTEXITCODE
-    Say "$exe $($arguments -join ' ') -> $code"
-    if ($code -notin 0, 259, 3010) { Say ($o -join ' | '); throw "$exe failed ($code)" }
+function Run([string[]]$arguments) {
+    $o = & pnputil @arguments; $code = $LASTEXITCODE
+    Say "pnputil $($arguments -join ' ') -> $code"
+    if ($code -notin 0, 259, 3010) { Say ($o -join ' | '); throw "pnputil failed ($code)" }
 }
-function Problem { [int](Get-PnpDeviceProperty -InstanceId $display -KeyName DEVPKEY_Device_ProblemCode).Data }
-function Service { (Get-PnpDeviceProperty -InstanceId $display -KeyName DEVPKEY_Device_Service).Data }
+function Prop($name) { (Get-PnpDeviceProperty -InstanceId $display -KeyName $name -ErrorAction SilentlyContinue).Data }
+function State { "service $(Prop DEVPKEY_Device_Service), problem $([int](Prop DEVPKEY_Device_ProblemCode))" }
+function Working { (Prop DEVPKEY_Device_Service) -eq 'vc7km' -and [int](Prop DEVPKEY_Device_ProblemCode) -eq 0 }
+function Trip([uint32]$value) {
+    if (!(Test-Path $trip)) { New-Item $trip -Force | Out-Null }
+    Set-ItemProperty $trip Trip ([BitConverter]::ToInt32([BitConverter]::GetBytes($value), 0)) -Type DWord
+}
+function OldStore { Get-ChildItem C:\Windows\System32\DriverStore\FileRepository -Directory -Filter 'pi5graphics.inf_arm64_*' | Select-Object -First 1 }
 function Undo {
-    Say 'Going back to the previous graphics driver'
+    Say "Going back to the previous graphics driver ($(State))"
     Unregister-ScheduledTask -TaskName $task -Confirm:$false -ErrorAction SilentlyContinue
-    & pnputil /enable-device $gpu | Out-Null
-    # The kept package is staged first, so the display always has a driver to return to.
-    $old = Join-Path $here 'previous\pi5graphics.inf'
-    if (Test-Path $old) { & pnputil /add-driver $old | Out-Null }
+    $null = & pnputil /enable-device $gpu; Say "enable GPU device -> $LASTEXITCODE"
+    if (!(OldStore)) { $null = & pnputil /add-driver (Join-Path $here 'previous\pi5graphics.inf'); Say "previous package -> $LASTEXITCODE" }
     foreach ($d in Get-WindowsDriver -Online | Where-Object { (Split-Path $_.OriginalFileName -Leaf) -eq 'vc7km.inf' }) {
-        & pnputil /delete-driver $d.Driver /uninstall /force | Out-Null
+        $null = & pnputil /delete-driver $d.Driver /uninstall /force
         Say "removed $($d.Driver) -> $LASTEXITCODE"
     }
-    & pnputil /scan-devices | Out-Null
+    $null = & pnputil /scan-devices
+    Say "now: $(State)"
 }
 
 if ($Check) {
-    # Two starts in a row that never reached a working picture undo the change.
-    $n = 0; if (Test-Path $count) { $n = [int](Get-Content $count) }
-    $n++; Set-Content $count $n
-    Say "start $n, service $(Service), problem $(Problem)"
-    if ($n -ge 3) { Undo; shutdown /r /t 5; return }
     Start-Sleep -Seconds 90
-    if ((Service) -ne 'vc7km' -or (Problem) -ne 0) { Say "not working: service $(Service), problem $(Problem)"; Undo; shutdown /r /t 5; return }
-    Set-Content $count 0
-    Say 'working'
-    return
+    Say "start check: $(State)"
+    if (Working) { Trip 0; return }
+    Undo; & shutdown /r /t 5; return
 }
-if ($Keep) { Unregister-ScheduledTask -TaskName $task -Confirm:$false -ErrorAction SilentlyContinue; Say 'kept'; return }
+if ($Keep) { Unregister-ScheduledTask -TaskName $task -Confirm:$false -ErrorAction SilentlyContinue; Trip 0x80000000; Say 'kept'; return }
 if ($Remove) { Undo; Say 'Restart Windows to finish.'; return }
 
-foreach ($f in 'vc7km\vc7km.inf', 'pi5-mailbox\pi5mailbox.inf', 'previous\pi5graphics.inf') {
-    if (!(Test-Path (Join-Path $here $f))) { throw "Missing $f" }
+if ($Prepare) {
+    foreach ($f in 'vc7km\vc7km.inf', 'pi5-mailbox\pi5mailbox.inf', 'previous\pi5graphics.inf') {
+        if (!(Test-Path (Join-Path $here $f))) { throw "Missing $f" }
+    }
+    foreach ($id in $display, $gpu) { $null = Get-PnpDevice -InstanceId $id }
+    New-Item $saved -ItemType Directory -Force | Out-Null
+    Get-ChildItem (OldStore).FullName -File | Where-Object Extension -in '.sys', '.dll', '.inf', '.cat' | Copy-Item -Destination $saved
+    foreach ($cer in Get-ChildItem $here -Filter *.cer) {
+        foreach ($store in 'Root', 'TrustedPublisher') { $null = Import-Certificate $cer.FullName -CertStoreLocation "Cert:\LocalMachine\$store" }
+        Say "trusted $($cer.Name)"
+    }
+    # Everything is staged first, so a bad package stops here with nothing changed.
+    Run '/add-driver', (Join-Path $here 'pi5-mailbox\pi5mailbox.inf')
+    Run '/add-driver', (Join-Path $here 'vc7km\vc7km.inf')
+    Run '/add-driver', (Join-Path $here 'pi5-mailbox\pi5mailbox.inf'), '/install'
+    Run '/disable-device', $gpu
+    Say 'Restart Windows, then run this again with -Install.'
+    return
 }
-if (!(Get-PnpDevice -InstanceId $display -ErrorAction SilentlyContinue) -or !(Get-PnpDevice -InstanceId $gpu -ErrorAction SilentlyContinue)) {
-    throw 'This Windows does not use the rpi5-uefi firmware.'
+if ($Install) {
+    # The GPU device must be off and the new mailbox running before the driver starts.
+    if ((Get-PnpDevice -InstanceId $gpu).Problem -ne 'CM_PROB_DISABLED') { throw 'Run -Prepare and restart first.' }
+    $mailbox = [version](Get-PnpDeviceProperty -InstanceId 'ACPI\RPI1012\0' -KeyName DEVPKEY_Device_DriverVersion).Data
+    if ($mailbox -lt [version]'0.1.0.17' -or (Get-PnpDevice -InstanceId 'ACPI\RPI1012\0').Status -ne 'OK') { throw 'The new mailbox driver is not running.' }
+    Trip 0
+    $action = New-ScheduledTaskAction -Execute powershell.exe -Argument "-NoProfile -ExecutionPolicy Bypass -File `"$PSCommandPath`" -Check"
+    $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan -Minutes 10)
+    $null = Register-ScheduledTask -TaskName $task -Action $action -Trigger (New-ScheduledTaskTrigger -AtStartup) -Settings $settings -User SYSTEM -RunLevel Highest -Force
+    Say "before: $(State)"
+    Run '/add-driver', (Join-Path $here 'vc7km\vc7km.inf'), '/install'
+    Start-Sleep -Seconds 5
+    Say "after: $(State)"
+    return
 }
-foreach ($cer in Get-ChildItem $here -Filter *.cer) {
-    foreach ($store in 'Root', 'TrustedPublisher') { Import-Certificate $cer.FullName -CertStoreLocation "Cert:\LocalMachine\$store" | Out-Null }
-}
-# Staged and trusted before anything changes, so a bad package stops here.
-Run pnputil '/add-driver', (Join-Path $here 'previous\pi5graphics.inf')
-Run pnputil '/add-driver', (Join-Path $here 'pi5-mailbox\pi5mailbox.inf')
-Run pnputil '/add-driver', (Join-Path $here 'vc7km\vc7km.inf')
-Set-Content $count 0
-$action = New-ScheduledTaskAction -Execute powershell.exe -Argument "-NoProfile -ExecutionPolicy Bypass -File `"$PSCommandPath`" -Check"
-$settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan -Minutes 10)
-Register-ScheduledTask -TaskName $task -Action $action -Trigger (New-ScheduledTaskTrigger -AtStartup) -Settings $settings `
-    -User SYSTEM -RunLevel Highest -Force | Out-Null
-try {
-    Run pnputil '/disable-device', $gpu
-    Run pnputil '/add-driver', (Join-Path $here 'pi5-mailbox\pi5mailbox.inf'), '/install'
-    Run pnputil '/add-driver', (Join-Path $here 'vc7km\vc7km.inf'), '/install'
-} catch { Say "$_"; Undo; throw }
-Say "installed: service $(Service). Restart Windows to finish."
+Write-Host 'Choose -Prepare, -Install, -Keep or -Remove.'

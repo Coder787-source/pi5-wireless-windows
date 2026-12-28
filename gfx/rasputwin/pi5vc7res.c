@@ -4,7 +4,7 @@
  * separate devices. This adds the GPU's registers and interrupts to the display device
  * and puts everything in vc7km's order. The original GPU device (ACPI\RPI1000) must be
  * disabled so the two never share the hardware. */
-#include <ntddk.h>
+#include <ntifs.h>
 #include <wdf.h>
 
 #define CONFIG_PRIORITY_BOOT 1u /* LCPRI_BOOTCONFIG */
@@ -111,12 +111,36 @@ NTSTATUS RemoveResources(WDFDEVICE device, WDFCMRESLIST raw, WDFCMRESLIST transl
     return STATUS_SUCCESS;
 }
 
+/* Counts starts that were never reported as working. After three, the device is left
+ * without a driver and Windows shows its basic display instead of crashing on every
+ * start. Install-Graphics.ps1 clears the count, or sets the top bit to stop counting. */
+static NTSTATUS StartAllowed(WDFDRIVER driver)
+{
+    DECLARE_CONST_UNICODE_STRING(name, L"Trip");
+    WDFKEY key;
+    ULONG trip = 0;
+    NTSTATUS status = WdfDriverOpenParametersRegistryKey(driver, KEY_READ | KEY_WRITE, WDF_NO_OBJECT_ATTRIBUTES, &key);
+    if (!NT_SUCCESS(status)) return status;
+    (void)WdfRegistryQueryULong(key, &name, &trip);
+    if (!(trip & 0x80000000u)) {
+        if (trip >= 3) {
+            status = STATUS_DEVICE_HARDWARE_ERROR;
+        } else {
+            status = WdfRegistryAssignULong(key, &name, trip + 1);
+            if (NT_SUCCESS(status)) status = ZwFlushKey(WdfRegistryWdmGetHandle(key));
+        }
+    }
+    WdfRegistryClose(key);
+    return status;
+}
+
 _Use_decl_annotations_
 NTSTATUS AddDevice(WDFDRIVER driver, PWDFDEVICE_INIT init)
 {
     WDF_FDO_EVENT_CALLBACKS callbacks;
     WDFDEVICE device;
-    UNREFERENCED_PARAMETER(driver);
+    NTSTATUS status = StartAllowed(driver);
+    if (!NT_SUCCESS(status)) return status;
     WdfFdoInitSetFilter(init);
     WDF_FDO_EVENT_CALLBACKS_INIT(&callbacks);
     callbacks.EvtDeviceFilterAddResourceRequirements = AddResources;
