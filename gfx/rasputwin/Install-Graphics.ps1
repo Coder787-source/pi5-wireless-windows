@@ -54,6 +54,12 @@ function Undo {
 if ($Check) {
     Start-Sleep -Seconds 90
     Say "start check: $(State)"
+    if (!(Working)) {
+        # It may only have started before the GPU helper was ready.
+        $null = & pnputil /restart-device $display; Say "restart display -> $LASTEXITCODE"
+        Start-Sleep -Seconds 30
+        Say "second check: $(State)"
+    }
     if (Working) { Trip 0; return }
     Undo; & shutdown /r /t 5; return
 }
@@ -65,6 +71,8 @@ if ($Prepare) {
         if (!(Test-Path (Join-Path $here $f))) { throw "Missing $f" }
     }
     foreach ($id in $display, $gpu) { $null = Get-PnpDevice -InstanceId $id }
+    # A check left from an earlier attempt would undo this at the next start.
+    Unregister-ScheduledTask -TaskName $task -Confirm:$false -ErrorAction SilentlyContinue
     New-Item $saved -ItemType Directory -Force | Out-Null
     Get-ChildItem (OldStore).FullName -File | Where-Object Extension -in '.sys', '.dll', '.inf', '.cat' | Copy-Item -Destination $saved
     foreach ($cer in Get-ChildItem $here -Filter *.cer) {

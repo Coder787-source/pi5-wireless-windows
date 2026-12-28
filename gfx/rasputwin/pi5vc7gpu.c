@@ -8,7 +8,7 @@
 
 #define LINES 2
 typedef struct { PI5_GPU_HANDLER Handler; PVOID Context; } LINE;
-typedef struct { WDFINTERRUPT Lines[LINES]; WDFWAITLOCK Lock; WDFFILEOBJECT Owner; } GPU;
+typedef struct { WDFINTERRUPT Lines[LINES]; WDFWAITLOCK Lock; WDFFILEOBJECT Owner; BOOLEAN Ready; } GPU;
 WDF_DECLARE_CONTEXT_TYPE_WITH_NAME(LINE, LineOf)
 WDF_DECLARE_CONTEXT_TYPE_WITH_NAME(GPU, GpuOf)
 
@@ -17,6 +17,33 @@ EVT_WDF_DRIVER_DEVICE_ADD AddDevice;
 EVT_WDF_INTERRUPT_ISR Isr;
 EVT_WDF_FILE_CLEANUP Cleanup;
 EVT_WDF_IO_QUEUE_IO_DEVICE_CONTROL Control;
+EVT_WDF_DEVICE_D0_ENTRY_POST_INTERRUPTS_ENABLED Started;
+EVT_WDF_DEVICE_D0_EXIT_PRE_INTERRUPTS_DISABLED Stopping;
+
+/* An interrupt's lock only exists while the interrupt is connected. */
+static void SetReady(WDFDEVICE device, BOOLEAN ready)
+{
+    GPU *gpu = GpuOf(device);
+    (void)WdfWaitLockAcquire(gpu->Lock, NULL);
+    gpu->Ready = ready;
+    WdfWaitLockRelease(gpu->Lock);
+}
+
+_Use_decl_annotations_
+NTSTATUS Started(WDFDEVICE device, WDF_POWER_DEVICE_STATE previous)
+{
+    UNREFERENCED_PARAMETER(previous);
+    SetReady(device, TRUE);
+    return STATUS_SUCCESS;
+}
+
+_Use_decl_annotations_
+NTSTATUS Stopping(WDFDEVICE device, WDF_POWER_DEVICE_STATE target)
+{
+    UNREFERENCED_PARAMETER(target);
+    SetReady(device, FALSE);
+    return STATUS_SUCCESS;
+}
 
 _Use_decl_annotations_
 BOOLEAN Isr(WDFINTERRUPT interrupt, ULONG message)
@@ -32,9 +59,9 @@ static void Connect(GPU *gpu, PI5_GPU_HANDLER handler, PVOID context)
     ULONG i;
     for (i = 0; i < LINES; ++i) {
         LINE *line = LineOf(gpu->Lines[i]);
-        WdfInterruptAcquireLock(gpu->Lines[i]);
+        if (gpu->Ready) WdfInterruptAcquireLock(gpu->Lines[i]);
         line->Handler = handler; line->Context = context;
-        WdfInterruptReleaseLock(gpu->Lines[i]);
+        if (gpu->Ready) WdfInterruptReleaseLock(gpu->Lines[i]);
     }
 }
 
@@ -65,7 +92,8 @@ void Control(WDFQUEUE queue, WDFREQUEST request, size_t outputLength, size_t inp
     if (NT_SUCCESS(status) && in->Version != PI5_GPU_VERSION) status = STATUS_REVISION_MISMATCH;
     if (NT_SUCCESS(status)) {
         (void)WdfWaitLockAcquire(gpu->Lock, NULL);
-        if (gpu->Owner && gpu->Owner != file) status = STATUS_DEVICE_BUSY;
+        if (in->Handler && !gpu->Ready) status = STATUS_DEVICE_NOT_READY;
+        else if (gpu->Owner && gpu->Owner != file) status = STATUS_DEVICE_BUSY;
         else {
             Connect(gpu, in->Handler, in->Context);
             gpu->Owner = in->Handler ? file : NULL;
@@ -84,6 +112,7 @@ NTSTATUS AddDevice(WDFDRIVER driver, PWDFDEVICE_INIT init)
     WDF_FILEOBJECT_CONFIG files;
     WDF_IO_QUEUE_CONFIG queue;
     WDFDEVICE device;
+    WDF_PNPPOWER_EVENT_CALLBACKS power;
     GPU *gpu;
     NTSTATUS status;
     ULONG i;
@@ -97,6 +126,10 @@ NTSTATUS AddDevice(WDFDRIVER driver, PWDFDEVICE_INIT init)
     WDF_OBJECT_ATTRIBUTES_INIT(&a);
     a.ExecutionLevel = WdfExecutionLevelPassive;
     WdfDeviceInitSetFileObjectConfig(init, &files, &a);
+    WDF_PNPPOWER_EVENT_CALLBACKS_INIT(&power);
+    power.EvtDeviceD0EntryPostInterruptsEnabled = Started;
+    power.EvtDeviceD0ExitPreInterruptsDisabled = Stopping;
+    WdfDeviceInitSetPnpPowerEventCallbacks(init, &power);
     WDF_OBJECT_ATTRIBUTES_INIT_CONTEXT_TYPE(&a, GPU);
     a.ExecutionLevel = WdfExecutionLevelPassive;
     status = WdfDeviceCreate(&init, &a, &device);

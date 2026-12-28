@@ -38,6 +38,8 @@ edit("drivers/vc7km/dxgk_entry_m1.c",
       "    memIdx = Vc7MmioCount;\n    ext->MmioMappedCount = memIdx;\n"),
      ("            if (Ext->DxgkInterface.DxgkCbUnmapMemory != NULL) {\n",
       "            if (i < Vc7MmioV3dHub && Ext->DxgkInterface.DxgkCbUnmapMemory != NULL) {\n"),
+     # Every failed start unmaps, so the interrupts are disconnected there too.
+     ("    Ext->MmioMappedCount = 0;\n}", "    Ext->MmioMappedCount = 0;\n    Pi5GpuDetach();\n}"),
      ("        ext->Started = FALSE;\n", "        ext->Started = FALSE;\n        Pi5GpuDetach();\n"),
      ("    ext->Started                  = FALSE;\n", "    ext->Started                  = FALSE;\n    Pi5GpuDetach();\n"),
      ("#include \"vc7km.h\"\n", "#include \"vc7km.h\"\n\nULONG Pi5MmioSlot(ULONGLONG Address);\n"
