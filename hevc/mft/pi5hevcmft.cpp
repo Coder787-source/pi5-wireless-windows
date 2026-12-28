@@ -33,6 +33,14 @@ template <class T> static void Release(T *&p)
     p = nullptr;
 }
 
+/* With PI5HEVC_TIMING set in the environment, the cost of each step is printed at the end. */
+static LONGLONG Now()
+{
+    LARGE_INTEGER t;
+    QueryPerformanceCounter(&t);
+    return t.QuadPart;
+}
+
 static HANDLE OpenDevice()
 {
     HANDLE h = CreateFileW(L"\\\\.\\Pi5Hevc", GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, 0, nullptr);
@@ -323,6 +331,14 @@ private:
 
     void Reset()
     {
+        if (pictures && GetEnvironmentVariableW(L"PI5HEVC_TIMING", nullptr, 0)) {
+            LARGE_INTEGER f;
+            QueryPerformanceFrequency(&f);
+            const double each = 1000.0 / (double)f.QuadPart / pictures;
+            printf("decoder, ms per picture: hardware %.2f, buffer %.2f, copy %.2f\n",
+                   spentDecode * each, spentBuffer * each, spentRead * each);
+            pictures = 0;
+        }
         DropFrames();
         if (decoder) h265dec_free(decoder);
         decoder = nullptr;
@@ -384,8 +400,11 @@ private:
         Decoder *d = static_cast<Decoder *>(context);
         PI5HEVC_DECODE_OUT out = {};
         DWORD returned;
-        if (!DeviceIoControl(d->device, IOCTL_PI5HEVC_DECODE, const_cast<void *>(job), (DWORD)bytes,
-                             &out, sizeof(out), &returned, nullptr)) {
+        const LONGLONG from = Now();
+        const BOOL sent = DeviceIoControl(d->device, IOCTL_PI5HEVC_DECODE, const_cast<void *>(job), (DWORD)bytes,
+                                          &out, sizeof(out), &returned, nullptr);
+        d->spentDecode += Now() - from;
+        if (!sent) {
             d->failure = HRESULT_FROM_WIN32(GetLastError());
             return -1;
         }
@@ -404,15 +423,22 @@ private:
         DWORD bytes = 0, returned = 0;
         int result = -1;
 
+        const LONGLONG from = Now();
+        LONGLONG reading = 0;
         HRESULT hr = MFCreate2DMediaBuffer(w, h, MFVideoFormat_NV12.Data1, FALSE, &buffer);
         if (SUCCEEDED(hr)) hr = buffer->QueryInterface(IID_PPV_ARGS(&flat));
         if (SUCCEEDED(hr)) hr = flat->GetContiguousLength(&bytes);
         if (SUCCEEDED(hr)) hr = flat->Lock2D(&data, &pitch);
         if (SUCCEEDED(hr)) {
             PI5HEVC_NV12_IN read = { slot, (unsigned int)pitch, d->format.left, d->format.top, w, h };
+            reading = Now();
             const BOOL ok = pitch > 0 &&
                 DeviceIoControl(d->device, IOCTL_PI5HEVC_READ_NV12, &read, sizeof(read), data,
                                 (DWORD)pitch * (h + h / 2), &returned, nullptr);
+            const LONGLONG read_ = Now() - reading;
+            d->spentRead += read_;
+            d->spentBuffer += reading - from;
+            ++d->pictures;
             flat->Unlock2D();
             if (!ok) hr = E_FAIL;
         }
@@ -489,6 +515,8 @@ private:
     LONGLONG duration = 0;
     HRESULT failure = S_OK;
     bool fed = false;
+    LONGLONG spentDecode = 0, spentBuffer = 0, spentRead = 0;
+    unsigned int pictures = 0;
 };
 
 class Factory final : public IClassFactory {
