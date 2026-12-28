@@ -301,10 +301,46 @@ index 0000000..f01f071
 +};
 +static_assert(sizeof(Pi5MesaEscape)==112,"Mesa escape ABI layout");
 diff --git a/pi5-v3d/driver.c b/pi5-v3d/driver.c
-index 530c046..d86c4ba 100644
+index 530c046..d1e1bc6 100644
 --- a/pi5-v3d/driver.c
 +++ b/pi5-v3d/driver.c
-@@ -757,17 +757,25 @@ static void ProfileStop(V3D_CONTEXT *c)
+@@ -342,14 +342,21 @@ static VOID Mask(V3D_CONTEXT *c, BOOLEAN enable)
+         WdfInterruptReleaseLock(c->Interrupt[i]);
+     }
+ }
+-static NTSTATUS Reset(V3D_CONTEXT *c)
++static NTSTATUS ResetFrom(V3D_CONTEXT *c, BOOLEAN stuck)
+ {
+     NTSTATUS s;
+     c->GuardsClean = FALSE;
+     c->Status.Phase = 10;
+     Mask(c, FALSE);
+-    s = Hw(V3dDrain(&c->Io));
+-    if (s != STATUS_SUCCESS) return Fault(c, s);
++    if (stuck) {
++        /* A stuck job never drains. Stop new bus traffic, give what is already
++         * in flight time to finish, and reset over the rest, as Linux does. */
++        Write(c, V3dHub, V3D_GMP_CONFIG, 2);
++        (void)V3dPoll(&c->Io, V3dHub, V3D_GMP_STATUS, V3D_GMP_BUSY, 0);
++    } else {
++        s = Hw(V3dDrain(&c->Io));
++        if (s != STATUS_SUCCESS) return Fault(c, s);
++    }
+     s = Hw(V3dSmsReset(&c->Io));
+     if (s != STATUS_SUCCESS) return Fault(c, s);
+     s = Pulse(c);
+@@ -366,6 +373,10 @@ static NTSTATUS Reset(V3D_CONTEXT *c)
+     InterlockedExchange(&c->Pending[0], 0); InterlockedExchange(&c->Pending[1], 0);
+     Mask(c, TRUE); ++c->Status.Resets; return STATUS_SUCCESS;
+ }
++static NTSTATUS Reset(V3D_CONTEXT *c)
++{
++    return ResetFrom(c, FALSE);
++}
+ static NTSTATUS DropProviders(V3D_CONTEXT *c)
+ {
+     NTSTATUS s;
+@@ -757,17 +768,41 @@ static void ProfileStop(V3D_CONTEXT *c)
      for (i=0;i<PI5_V3D_PROFILE_COUNTERS;++i)c->Profile.Counters[i]=Read(c,V3dCore,0x680+i*4);
  }
  #endif
@@ -317,6 +353,22 @@ index 530c046..d86c4ba 100644
 +{
 +    if (split) return start != end && end && ObjectByte(c, start) && ObjectByte(c, end - 1);
 +    return end > start && ObjectRange(c, start, end - start, FALSE);
++}
++/* A job from the display driver itself must not fail, so that latches a fault.
++ * A client's own command list may be wrong: drop that job, reset the GPU and
++ * keep it available to everyone else. */
++static NTSTATUS JobFailed(V3D_CONTEXT *c, NTSTATUS s, BOOLEAN split)
++{
++    NTSTATUS reset;
++    Mask(c, FALSE);
++    if (!split) return Fault(c, s);
++    ++c->Status.Failures; c->Status.LastStatus = (ULONG)s;
++    reset = ResetFrom(c, TRUE);
++    if (reset != STATUS_SUCCESS) return reset;
++    c->MemoryCompleted = c->MemorySubmitted;
++    c->RenderStatus.Completed = c->RenderStatus.Submitted;
++    c->Status.Phase = 5;
++    return s;
 +}
 +static NTSTATUS ObjectSubmit(V3D_CONTEXT *c, const PI5_V3D_SUBMIT_CL *in, PI5_V3D_SUBMIT_CL *out,
 +                             BOOLEAN split)
@@ -335,7 +387,40 @@ index 530c046..d86c4ba 100644
              ((in->TileAddress | in->TileBytes | in->StateAddress | in->StateBytes) & (V3D_PAGE - 1)) ||
              in->TileBytes < V3D_TILE_BYTES || in->StateBytes < V3D_PAGE ||
              !ObjectRange(c, in->TileAddress, in->TileBytes, TRUE) ||
-@@ -1277,14 +1285,14 @@ VOID Control(WDFQUEUE queue, WDFREQUEST request, size_t ol, size_t il, ULONG cod
+@@ -794,11 +829,11 @@ static NTSTATUS ObjectSubmit(V3D_CONTEXT *c, const PI5_V3D_SUBMIT_CL *in, PI5_V3
+         q->BinAfter = Read(c, V3dCore, 0x134);
+         q->BinCurrent = Read(c, V3dCore, 0x110); q->BinEnd = Read(c, V3dCore, 0x108);
+         Snapshot(c);
+-        if (s != STATUS_SUCCESS) { Mask(c, FALSE); return Fault(c, s); }
++        if (s != STATUS_SUCCESS) return JobFailed(c, s, split);
+         if (q->BinAfter == q->BinBefore || c->Pending[0] || (ULONG)c->Pending[1] != 2)
+-            return Fault(c, STATUS_DEVICE_HARDWARE_ERROR);
+-        s = Hw(V3dDrain(&c->Io)); if (s != STATUS_SUCCESS) return Fault(c, s);
+-        s = Hw(V3dInvalidate(&c->Io)); if (s != STATUS_SUCCESS) return Fault(c, s);
++            return JobFailed(c, STATUS_DEVICE_HARDWARE_ERROR, split);
++        s = Hw(V3dDrain(&c->Io)); if (s != STATUS_SUCCESS) return JobFailed(c, s, split);
++        s = Hw(V3dInvalidate(&c->Io)); if (s != STATUS_SUCCESS) return JobFailed(c, s, split);
+         Write(c, V3dHub, V3D_GMP_CONFIG, 0); ++q->Invalidations;
+     }
+     q->CtBefore = Read(c, V3dCore, 0x104); q->FramesBefore = Read(c, V3dCore, 0x138);
+@@ -812,12 +847,12 @@ static NTSTATUS ObjectSubmit(V3D_CONTEXT *c, const PI5_V3D_SUBMIT_CL *in, PI5_V3
+     q->Current = Read(c, V3dCore, 0x114); q->End = Read(c, V3dCore, 0x10c);
+     q->QueueCurrent = Read(c, V3dCore, 0x164); q->QueueEnd = Read(c, V3dCore, 0x16c);
+     q->FramesAfter = Read(c, V3dCore, 0x138); Snapshot(c);
+-    if (s != STATUS_SUCCESS) { Mask(c, FALSE); return Fault(c, s); }
+-    if (q->FramesAfter == q->FramesBefore) return Fault(c, STATUS_DEVICE_HARDWARE_ERROR);
+-    s = Hw(V3dDrain(&c->Io)); if (s != STATUS_SUCCESS) return Fault(c, s);
++    if (s != STATUS_SUCCESS) return JobFailed(c, s, split);
++    if (q->FramesAfter == q->FramesBefore) return JobFailed(c, STATUS_DEVICE_HARDWARE_ERROR, split);
++    s = Hw(V3dDrain(&c->Io)); if (s != STATUS_SUCCESS) return JobFailed(c, s, split);
+     if (c->Pending[0] || (ULONG)c->Pending[1] != V3D_RENDER_DONE ||
+         Read(c, V3dHub, V3D_MMU_CTL) & V3D_MMU_FAULTS)
+-        return Fault(c, STATUS_DEVICE_HARDWARE_ERROR);
++        return JobFailed(c, STATUS_DEVICE_HARDWARE_ERROR, split);
+     KeMemoryBarrier(); s = Guards(c); if (s != STATUS_SUCCESS) return Fault(c, s);
+     c->MemoryCompleted = c->MemorySubmitted; out->Fence = c->MemoryCompleted;
+     q->Completed = q->Submitted; ++q->Jobs; c->Status.Phase = 5;
+@@ -1277,14 +1312,14 @@ VOID Control(WDFQUEUE queue, WDFREQUEST request, size_t ol, size_t il, ULONG cod
          s = ObjectImport(c, &input, result); if (s == STATUS_SUCCESS) used = ol;
          c->Status.LastStatus = (ULONG)s; goto Done;
      }
