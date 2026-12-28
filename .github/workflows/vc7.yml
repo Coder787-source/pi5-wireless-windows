@@ -9,7 +9,7 @@ on:
 permissions:
   contents: read
 env:
-  RASPUTWIN_COMMIT: 35d402dd4d057fca83eb584d2de7b890f2a1f002652c16a69fcf2f87f31407b8
+  RASPUTWIN_COMMIT: ceca6341fb7cbaf24397eb87dc2bae93a140f628bd679c3419240d0b4fcaeb44
   DRIVERS_COMMIT: bbafe94
 jobs:
   mailbox:
