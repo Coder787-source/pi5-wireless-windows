@@ -116,7 +116,7 @@ NTSTATUS RemoveResources(WDFDEVICE device, WDFCMRESLIST raw, WDFCMRESLIST transl
  * start. Install-Graphics.ps1 clears the count, or sets the top bit to stop counting. */
 static NTSTATUS StartAllowed(WDFDRIVER driver)
 {
-    DECLARE_CONST_UNICODE_STRING(name, L"Trip");
+    UNICODE_STRING name = RTL_CONSTANT_STRING(L"Trip");
     WDFKEY key;
     ULONG trip = 0;
     NTSTATUS status = WdfDriverOpenParametersRegistryKey(driver, KEY_READ | KEY_WRITE, WDF_NO_OBJECT_ATTRIBUTES, &key);
