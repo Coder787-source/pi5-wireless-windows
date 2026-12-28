@@ -5,7 +5,7 @@ name: Build Mesa Direct3D 10 for Pi 5
 on:
   workflow_dispatch:
   push:
-    branches: [wifi-fix]
+    branches: [main, wifi-fix]
     paths: ["gfx/mesa/**", ".github/workflows/mesa-d3d10.yml"]
 permissions:
   contents: read

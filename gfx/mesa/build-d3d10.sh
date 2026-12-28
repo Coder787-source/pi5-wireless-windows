@@ -80,5 +80,6 @@ $zig c++ -target aarch64-windows-gnu -shared -o "$work/out/pi5_d3d10.dll" \
     -L"$work/libs" -lsynchronization -lgdi32 -luser32 -lws2_32 -lversion -lshlwapi -lntdll -ladvapi32
 $zig c++ -target aarch64-windows-gnu -O2 "$here/pi5_d3d.cpp" -o "$work/out/pi5_d3d.exe" -ld3d11 -ldxgi -ldxguid
 $zig cc -target aarch64-windows-gnu -O2 -s -shared "$here/umd_switch.c" -o "$work/out/Pi5D3D.dll"
-rm -f "$work"/out/*.o
+cp "$here/Install-Mesa.ps1" "$here/Edge-Mesa.cmd" "$work/out/"
+rm -f "$work"/out/*.o "$work"/out/*.lib
 ls -l "$work/out"

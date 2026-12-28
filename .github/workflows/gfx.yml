@@ -4,7 +4,7 @@ name: Build Pi 5 graphics driver for C1
 on:
   workflow_dispatch:
   push:
-    branches: [wifi-fix]
+    branches: [main, wifi-fix]
     paths: ["gfx/**", ".github/workflows/gfx.yml"]
 permissions:
   contents: read
