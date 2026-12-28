@@ -14,11 +14,12 @@ assert text.count(anchor) == 1, 'anchor not found exactly once'
 block = '''    /* 0. The address Windows was already using, saved by the installer */
     {
         WDFKEY key = NULL;
-        DECLARE_CONST_UNICODE_STRING(savedName, L"WifiMac");
+        UNICODE_STRING savedName;
         UCHAR saved[6] = { 0 };
         ULONG savedLen = 0;
         ULONG savedType = 0;
 
+        RtlInitUnicodeString(&savedName, L"WifiMac");
         if (NT_SUCCESS(WdfDriverOpenParametersRegistryKey(WdfGetDriver(), KEY_READ,
                                                           WDF_NO_OBJECT_ATTRIBUTES, &key))) {
             NTSTATUS query = WdfRegistryQueryValue(key, &savedName, sizeof(saved), saved,
