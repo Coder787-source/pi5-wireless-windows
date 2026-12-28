@@ -39,9 +39,10 @@ edit("drivers/vc7km/dxgk_entry_m1.c",
      ("            if (Ext->DxgkInterface.DxgkCbUnmapMemory != NULL) {\n",
       "            if (i < Vc7MmioV3dHub && Ext->DxgkInterface.DxgkCbUnmapMemory != NULL) {\n"),
      # Every failed start unmaps, so the interrupts are disconnected there too.
-     ("    Ext->MmioMappedCount = 0;\n}", "    Ext->MmioMappedCount = 0;\n    Pi5GpuDetach();\n}"),
-     ("        ext->Started = FALSE;\n", "        ext->Started = FALSE;\n        Pi5GpuDetach();\n"),
-     ("    ext->Started                  = FALSE;\n", "    ext->Started                  = FALSE;\n    Pi5GpuDetach();\n"),
+     ("Vc7UnmapAllMmio(\n    _Inout_ PVC7_DEVICE_EXTENSION Ext\n)\n{\n",
+      "Vc7UnmapAllMmio(\n    _Inout_ PVC7_DEVICE_EXTENSION Ext\n)\n{\n    Pi5GpuDetach();\n"),
+     ("        ext->Started = FALSE;\n", "        Pi5GpuDetach();\n        ext->Started = FALSE;\n"),
+     ("    ext->Started                  = FALSE;\n", "    Pi5GpuDetach();\n    ext->Started                  = FALSE;\n"),
      ("#include \"vc7km.h\"\n", "#include \"vc7km.h\"\n\nULONG Pi5MmioSlot(ULONGLONG Address);\n"
       "NTSTATUS Pi5GpuAttach(PVC7_DEVICE_EXTENSION Ext);\nVOID Pi5GpuDetach(VOID);\n"))
 
@@ -49,6 +50,11 @@ edit("drivers/vc7km/vc7_node0.c",
      *((f"_Use_decl_annotations_\nBOOLEAN\nVc7Node0Handle{part}Interrupt(\n",
         f"BOOLEAN Vc7Node0Handle{part}InterruptLocked(PVC7_DEVICE_EXTENSION Ext, PBOOLEAN OutQueueDpc);\n"
         f"BOOLEAN\nVc7Node0Handle{part}InterruptLocked(\n") for part in ("Core", "Hub")))
+# Reading a GPU register without its clock stops the machine.
+edit("drivers/vc7km/hw_v3d_tfu.c",
+     ("    (VOID)Vc7MboxSetClockState(RPI_CLK_ID_V3D, TRUE);\n    Vc7GpuClkInitialize(Ext);\n",
+      "    if (!NT_SUCCESS(Vc7MboxSetClockState(RPI_CLK_ID_V3D, TRUE))) {\n        return STATUS_SUCCESS;\n    }\n"
+      "    Vc7GpuClkInitialize(Ext);\n"))
 for name in ("pi5_gpu.c", "pi5vc7gpu.h"):
     shutil.copy(here / name, root / "drivers/vc7km" / name)
 

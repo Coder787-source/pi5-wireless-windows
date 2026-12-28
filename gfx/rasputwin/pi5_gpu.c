@@ -8,6 +8,7 @@ BOOLEAN Vc7Node0HandleCoreInterruptLocked(PVC7_DEVICE_EXTENSION Ext, PBOOLEAN Ou
 BOOLEAN Vc7Node0HandleHubInterruptLocked(PVC7_DEVICE_EXTENSION Ext, PBOOLEAN OutQueueDpc);
 
 static HANDLE g_Gpu;
+static PVC7_DEVICE_EXTENSION g_Ext;
 static volatile LONG g_Busy;
 
 /* The display's interrupt also polls the GPU. Its handlers were written for a single
@@ -90,6 +91,13 @@ ULONG Pi5MmioSlot(ULONGLONG Address)
 VOID Pi5GpuDetach(VOID)
 {
     HANDLE gpu = InterlockedExchangePointer(&g_Gpu, NULL);
+    PVC7_DEVICE_EXTENSION ext = g_Ext;
+    /* Silence the GPU first: an interrupt nobody answers would repeat forever. */
+    if (gpu != NULL && ext != NULL && InterlockedCompareExchange(&ext->V3dMmioActive, 0, 0) != 0) {
+        if (ext->Mmio[Vc7MmioV3dHub].Virt != NULL) Vc7MmioWrite32(ext, Vc7MmioV3dHub, V3D_HUB_INT_MSK_SET, 0xFFFFFFFFUL);
+        if (ext->Mmio[Vc7MmioV3dCore0].Virt != NULL) Vc7MmioWrite32(ext, Vc7MmioV3dCore0, V3D_CTL_INT_MSK_SET, 0xFFFFFFFFUL);
+        KeMemoryBarrier();
+    }
     if (gpu != NULL) (VOID)ZwClose(gpu); /* Disconnects, and waits for a running handler. */
 }
 
@@ -127,5 +135,6 @@ NTSTATUS Pi5GpuAttach(PVC7_DEVICE_EXTENSION Ext)
                                    &connect, sizeof(connect), NULL, 0);
     if (!NT_SUCCESS(status)) { (VOID)ZwClose(handle); return status; }
     g_Gpu = handle;
+    g_Ext = Ext;
     return STATUS_SUCCESS;
 }
