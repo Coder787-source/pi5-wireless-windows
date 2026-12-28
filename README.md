@@ -1,5 +1,35 @@
 # Raspberry Pi 5 Wi-Fi and Bluetooth on Windows 11 ARM64
 
+> [!WARNING]
+> **Not ready for use yet.** This is an unfinished, experimental project, tested
+> on one Raspberry Pi 5 (8 GB, C1 chip). Expect crashes, dropped Wi-Fi and
+> startup failures, and possibly data loss.
+>
+> - Don't install it on a machine or drive you need. Back up first.
+> - `Build-Pi5Image.ps1` erases the whole SSD you choose.
+> - It needs Secure Boot off and Windows test signing on, which lowers Windows'
+>   protection against untrusted drivers.
+> - There is no release, support or warranty. Use it at your own risk.
+> - Not affiliated with Microsoft, Raspberry Pi, or the authors of the projects
+>   it builds on.
+
+## Current state (27 December 2026)
+
+This list is newer than the notes below it.
+
+| Part | On the test Pi 5 |
+| --- | --- |
+| Windows 11 from an NVMe SSD | Starts, using a patched driver that is not included here |
+| Wi-Fi | Works, but can be slow and drop out |
+| HDMI sound | Works on the one monitor tried |
+| Bluetooth, Ethernet | Not tested yet |
+| Graphics | In progress. Mesa's Pi driver has drawn a test triangle; apps and browsers can't use it yet |
+
+Newer work is on the `wifi-fix` branch. The `mesa-test-bin` branch holds
+throwaway test files, not something to install. The experimental Mesa interface
+in the graphics driver is off by default: turning it on lets any program on the
+PC send unchecked commands to the GPU.
+
 This package gets the Pi 5's CYW43455 chip working in Windows by joining two
 existing open-source ports with a firmware patch for the Pi 5.
 
