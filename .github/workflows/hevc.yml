@@ -74,6 +74,19 @@ jobs:
             /Fotool\ hevc\tool\pi5hevcdec.c hevc\user\h265parse.c hevc\user\h265dec.c hevc\user\cmdgen.c /link /MACHINE:ARM64 /OUT:tool\pi5hevcdec.exe bcrypt.lib `
             "/LIBPATH:$($t.MsvcRoot)\lib\arm64" "/LIBPATH:$($t.KitLib)\um\arm64" "/LIBPATH:$($t.KitLib)\ucrt\arm64"
           if ($LASTEXITCODE) { throw 'decoder tool did not build' }
+          $user = "/external:I$($t.KitInc)\um"
+          $cl = @('/nologo','/W3','/WX','/wd4018','/wd4267','/O2','/MT','/D_CRT_SECURE_NO_WARNINGS','/external:anglebrackets','/external:W0',
+            '/Ihevc\user\compat','/Ihevc\user',"/external:I$($t.MsvcRoot)\include",$user,"/external:I$($t.KitInc)\shared","/external:I$($t.KitInc)\ucrt")
+          $lib = @("/LIBPATH:$($t.MsvcRoot)\lib\arm64","/LIBPATH:$($t.KitLib)\um\arm64","/LIBPATH:$($t.KitLib)\ucrt\arm64")
+          New-Item mftobj -ItemType Directory -Force | Out-Null
+          & $t.ClExe @cl /c /std:c11 /Fomftobj\ hevc\user\h265parse.c hevc\user\h265dec.c hevc\user\cmdgen.c
+          if ($LASTEXITCODE) { throw 'decoder sources did not build' }
+          & $t.ClExe @cl /EHsc /LD /Fomftobj\ hevc\mft\pi5hevcmft.cpp mftobj\h265parse.obj mftobj\h265dec.obj mftobj\cmdgen.obj /link /MACHINE:ARM64 `
+            /DEF:hevc\mft\pi5hevcmft.def /OUT:tool\pi5hevcmft.dll mfplat.lib mfuuid.lib ole32.lib advapi32.lib @lib
+          if ($LASTEXITCODE) { throw 'video decoder component did not build' }
+          & $t.ClExe @cl /EHsc /Fomftobj\ hevc\mft\mfttest.cpp /link /MACHINE:ARM64 /OUT:tool\pi5hevcmfttest.exe `
+            mfplat.lib mfreadwrite.lib mfuuid.lib ole32.lib bcrypt.lib @lib
+          if ($LASTEXITCODE) { throw 'video decoder test did not build' }
           Copy-Item hevc\test\clips\* tool
           Copy-Item hevc\pi5hevc.inf, hevc\LICENSE out
           $cert = New-SelfSignedCertificate -Type CodeSigningCert -Subject 'CN=Pi 5 HEVC test build' `

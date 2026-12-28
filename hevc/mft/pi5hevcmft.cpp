@@ -1,0 +1,578 @@
+// SPDX-License-Identifier: GPL-2.0
+// A Media Foundation video decoder for H.265 that runs on the Pi 5's HEVC hardware, so that
+// Windows' own video pipeline can use it. 8-bit Main profile up to 1920x1080; anything else
+// is refused when the types are negotiated, so that another decoder is chosen instead.
+#include <initguid.h>
+#include <windows.h>
+#include <winioctl.h>
+#include <mfapi.h>
+#include <mfidl.h>
+#include <mftransform.h>
+#include <mferror.h>
+#include <new>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include "../pi5hevc_ioctl.h"
+extern "C" {
+#include "../user/h265dec.h"
+#include "../user/h265.h"
+}
+
+// {7C1E5C0A-3B5F-4B7E-9C0D-5A1D2E8F6B41}
+DEFINE_GUID(CLSID_Pi5HevcDecoder, 0x7c1e5c0a, 0x3b5f, 0x4b7e, 0x9c, 0x0d, 0x5a, 0x1d, 0x2e, 0x8f, 0x6b, 0x41);
+static const wchar_t ClsidText[] = L"{7C1E5C0A-3B5F-4B7E-9C0D-5A1D2E8F6B41}";
+static const wchar_t FriendlyName[] = L"Pi 5 HEVC hardware decoder";
+
+static HMODULE Module;
+static long Objects;
+
+template <class T> static void Release(T *&p)
+{
+    if (p) p->Release();
+    p = nullptr;
+}
+
+static HANDLE OpenDevice()
+{
+    HANDLE h = CreateFileW(L"\\\\.\\Pi5Hevc", GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, 0, nullptr);
+    if (h == INVALID_HANDLE_VALUE) /* app containers may only read; the requests need no more */
+        h = CreateFileW(L"\\\\.\\Pi5Hevc", GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, 0, nullptr);
+    return h;
+}
+
+struct Frame {
+    IMFSample *sample;
+    UINT32 width, height;
+    Frame *next;
+};
+
+class Decoder final : public IMFTransform {
+public:
+    Decoder()
+    {
+        InitializeCriticalSection(&lock);
+        InterlockedIncrement(&Objects);
+    }
+
+    // IUnknown
+    STDMETHODIMP QueryInterface(REFIID iid, void **out) override
+    {
+        if (!out) return E_POINTER;
+        if (iid == __uuidof(IUnknown) || iid == __uuidof(IMFTransform)) {
+            *out = static_cast<IMFTransform *>(this);
+            AddRef();
+            return S_OK;
+        }
+        *out = nullptr;
+        return E_NOINTERFACE;
+    }
+    STDMETHODIMP_(ULONG) AddRef() override { return (ULONG)InterlockedIncrement(&references); }
+    STDMETHODIMP_(ULONG) Release() override
+    {
+        const long n = InterlockedDecrement(&references);
+        if (!n) delete this;
+        return (ULONG)n;
+    }
+
+    // IMFTransform: one input, one output.
+    STDMETHODIMP GetStreamLimits(DWORD *inMin, DWORD *inMax, DWORD *outMin, DWORD *outMax) override
+    {
+        if (!inMin || !inMax || !outMin || !outMax) return E_POINTER;
+        *inMin = *inMax = *outMin = *outMax = 1;
+        return S_OK;
+    }
+    STDMETHODIMP GetStreamCount(DWORD *in, DWORD *out) override
+    {
+        if (!in || !out) return E_POINTER;
+        *in = *out = 1;
+        return S_OK;
+    }
+    STDMETHODIMP GetStreamIDs(DWORD, DWORD *, DWORD, DWORD *) override { return E_NOTIMPL; }
+    STDMETHODIMP GetInputStreamInfo(DWORD id, MFT_INPUT_STREAM_INFO *info) override
+    {
+        if (id) return MF_E_INVALIDSTREAMNUMBER;
+        if (!info) return E_POINTER;
+        memset(info, 0, sizeof(*info));
+        info->dwFlags = MFT_INPUT_STREAM_WHOLE_SAMPLES;
+        return S_OK;
+    }
+    STDMETHODIMP GetOutputStreamInfo(DWORD id, MFT_OUTPUT_STREAM_INFO *info) override
+    {
+        if (id) return MF_E_INVALIDSTREAMNUMBER;
+        if (!info) return E_POINTER;
+        memset(info, 0, sizeof(*info));
+        info->dwFlags = MFT_OUTPUT_STREAM_WHOLE_SAMPLES | MFT_OUTPUT_STREAM_SINGLE_SAMPLE_PER_BUFFER |
+                        MFT_OUTPUT_STREAM_FIXED_SAMPLE_SIZE | MFT_OUTPUT_STREAM_PROVIDES_SAMPLES;
+        info->cbSize = width * height * 3 / 2;
+        return S_OK;
+    }
+    STDMETHODIMP GetAttributes(IMFAttributes **) override { return E_NOTIMPL; }
+    STDMETHODIMP GetInputStreamAttributes(DWORD, IMFAttributes **) override { return E_NOTIMPL; }
+    STDMETHODIMP GetOutputStreamAttributes(DWORD, IMFAttributes **) override { return E_NOTIMPL; }
+    STDMETHODIMP DeleteInputStream(DWORD) override { return E_NOTIMPL; }
+    STDMETHODIMP AddInputStreams(DWORD, DWORD *) override { return E_NOTIMPL; }
+
+    STDMETHODIMP GetInputAvailableType(DWORD id, DWORD index, IMFMediaType **out) override
+    {
+        if (id) return MF_E_INVALIDSTREAMNUMBER;
+        if (!out) return E_POINTER;
+        if (index > 1) return MF_E_NO_MORE_TYPES;
+        IMFMediaType *type = nullptr;
+        HRESULT hr = MFCreateMediaType(&type);
+        if (SUCCEEDED(hr)) hr = type->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Video);
+        if (SUCCEEDED(hr)) hr = type->SetGUID(MF_MT_SUBTYPE, index ? MFVideoFormat_HEVC_ES : MFVideoFormat_HEVC);
+        if (FAILED(hr)) ::Release(type);
+        *out = type;
+        return hr;
+    }
+
+    STDMETHODIMP SetInputType(DWORD id, IMFMediaType *type, DWORD flags) override
+    {
+        if (id) return MF_E_INVALIDSTREAMNUMBER;
+        Lock hold(lock);
+        if (!type) {
+            if (!(flags & MFT_SET_TYPE_TEST_ONLY)) Reset();
+            return S_OK;
+        }
+        GUID major = {}, subtype = {};
+        UINT32 w = 0, h = 0;
+        if (FAILED(type->GetGUID(MF_MT_MAJOR_TYPE, &major)) || major != MFMediaType_Video ||
+            FAILED(type->GetGUID(MF_MT_SUBTYPE, &subtype)) ||
+            (subtype != MFVideoFormat_HEVC && subtype != MFVideoFormat_HEVC_ES))
+            return MF_E_INVALIDMEDIATYPE;
+        if (FAILED(MFGetAttributeSize(type, MF_MT_FRAME_SIZE, &w, &h)) || !w || !h || w > 1920 || h > 1088 ||
+            (w & 1) || (h & 1))
+            return MF_E_INVALIDMEDIATYPE;
+        UINT8 *header = nullptr;
+        UINT32 headerBytes = 0;
+        type->GetAllocatedBlob(MF_MT_MPEG_SEQUENCE_HEADER, &header, &headerBytes);
+        HRESULT hr = Supported(header, headerBytes) ? S_OK : MF_E_INVALIDMEDIATYPE;
+        if (SUCCEEDED(hr)) {
+            const HANDLE probe = OpenDevice(); /* no driver, no decoder */
+            if (probe == INVALID_HANDLE_VALUE) hr = MF_E_INVALIDMEDIATYPE;
+            else CloseHandle(probe);
+        }
+        if (SUCCEEDED(hr) && !(flags & MFT_SET_TYPE_TEST_ONLY)) {
+            Reset();
+            width = w;
+            height = h;
+            hr = MFCreateMediaType(&inputType);
+            if (SUCCEEDED(hr)) hr = type->CopyAllItems(inputType);
+            if (SUCCEEDED(hr)) {
+                sequence = header;
+                sequenceBytes = headerBytes;
+                header = nullptr;
+            }
+        }
+        CoTaskMemFree(header);
+        return hr;
+    }
+
+    STDMETHODIMP GetOutputAvailableType(DWORD id, DWORD index, IMFMediaType **out) override
+    {
+        if (id) return MF_E_INVALIDSTREAMNUMBER;
+        if (!out) return E_POINTER;
+        Lock hold(lock);
+        if (!inputType) return MF_E_TRANSFORM_TYPE_NOT_SET;
+        if (index) return MF_E_NO_MORE_TYPES;
+        return MakeOutputType(out);
+    }
+
+    STDMETHODIMP SetOutputType(DWORD id, IMFMediaType *type, DWORD flags) override
+    {
+        if (id) return MF_E_INVALIDSTREAMNUMBER;
+        Lock hold(lock);
+        if (!type) {
+            if (!(flags & MFT_SET_TYPE_TEST_ONLY)) ::Release(outputType);
+            return S_OK;
+        }
+        if (!inputType) return MF_E_TRANSFORM_TYPE_NOT_SET;
+        GUID major = {}, subtype = {};
+        UINT32 w = 0, h = 0;
+        if (FAILED(type->GetGUID(MF_MT_MAJOR_TYPE, &major)) || major != MFMediaType_Video ||
+            FAILED(type->GetGUID(MF_MT_SUBTYPE, &subtype)) || subtype != MFVideoFormat_NV12 ||
+            FAILED(MFGetAttributeSize(type, MF_MT_FRAME_SIZE, &w, &h)) || w != width || h != height)
+            return MF_E_INVALIDMEDIATYPE;
+        if (flags & MFT_SET_TYPE_TEST_ONLY) return S_OK;
+        ::Release(outputType);
+        return MakeOutputType(&outputType);
+    }
+
+    STDMETHODIMP GetInputCurrentType(DWORD id, IMFMediaType **out) override { return Current(id, inputType, out); }
+    STDMETHODIMP GetOutputCurrentType(DWORD id, IMFMediaType **out) override { return Current(id, outputType, out); }
+
+    STDMETHODIMP GetInputStatus(DWORD id, DWORD *flags) override
+    {
+        if (id) return MF_E_INVALIDSTREAMNUMBER;
+        if (!flags) return E_POINTER;
+        Lock hold(lock);
+        *flags = first ? 0 : MFT_INPUT_STATUS_ACCEPT_DATA;
+        return S_OK;
+    }
+    STDMETHODIMP GetOutputStatus(DWORD *flags) override
+    {
+        if (!flags) return E_POINTER;
+        Lock hold(lock);
+        *flags = first ? MFT_OUTPUT_STATUS_SAMPLE_READY : 0;
+        return S_OK;
+    }
+    STDMETHODIMP SetOutputBounds(LONGLONG, LONGLONG) override { return E_NOTIMPL; }
+    STDMETHODIMP ProcessEvent(DWORD, IMFMediaEvent *) override { return E_NOTIMPL; }
+
+    STDMETHODIMP ProcessMessage(MFT_MESSAGE_TYPE message, ULONG_PTR) override
+    {
+        Lock hold(lock);
+        switch (message) {
+        case MFT_MESSAGE_COMMAND_FLUSH:
+            DropFrames();
+            if (decoder) h265dec_flush(decoder);
+            fed = false;
+            break;
+        case MFT_MESSAGE_COMMAND_DRAIN:
+            if (decoder && h265dec_drain(decoder)) return E_FAIL;
+            break;
+        default:
+            break;
+        }
+        return S_OK;
+    }
+
+    STDMETHODIMP ProcessInput(DWORD id, IMFSample *sample, DWORD flags) override
+    {
+        if (id) return MF_E_INVALIDSTREAMNUMBER;
+        if (!sample) return E_POINTER;
+        if (flags) return E_INVALIDARG;
+        Lock hold(lock);
+        if (!inputType || !outputType) return MF_E_TRANSFORM_TYPE_NOT_SET;
+        if (first) return MF_E_NOTACCEPTING;
+        HRESULT hr = Start();
+        if (FAILED(hr)) return hr;
+
+        LONGLONG time = 0, length = 0;
+        sample->GetSampleTime(&time);
+        if (SUCCEEDED(sample->GetSampleDuration(&length)) && length > 0) duration = length;
+        IMFMediaBuffer *buffer = nullptr;
+        hr = sample->ConvertToContiguousBuffer(&buffer);
+        if (FAILED(hr)) return hr;
+        BYTE *data = nullptr;
+        DWORD bytes = 0;
+        hr = buffer->Lock(&data, nullptr, &bytes);
+        if (SUCCEEDED(hr)) {
+            if (!fed && sequence) h265dec_decode(decoder, sequence, sequenceBytes, time);
+            fed = true;
+            failure = S_OK;
+            /* A damaged picture is skipped, not fatal; losing the hardware is. */
+            h265dec_decode(decoder, data, bytes, time);
+            hr = failure;
+            buffer->Unlock();
+        }
+        buffer->Release();
+        return hr;
+    }
+
+    STDMETHODIMP ProcessOutput(DWORD flags, DWORD count, MFT_OUTPUT_DATA_BUFFER *output, DWORD *status) override
+    {
+        if (flags || count != 1 || !output || !status) return E_INVALIDARG;
+        Lock hold(lock);
+        *status = 0;
+        if (first && (first->width != width || first->height != height)) {
+            /* The stream is not the size the container said, or has changed size. */
+            width = first->width;
+            height = first->height;
+            output->dwStatus = MFT_OUTPUT_DATA_BUFFER_FORMAT_CHANGE;
+            ::Release(outputType);
+            return MF_E_TRANSFORM_STREAM_CHANGE;
+        }
+        if (!outputType) return MF_E_TRANSFORM_TYPE_NOT_SET;
+        if (!first) return MF_E_TRANSFORM_NEED_MORE_INPUT;
+        Frame *frame = first;
+        first = frame->next;
+        if (!first) last = nullptr;
+        output->pSample = frame->sample; /* the reference moves to the caller */
+        output->dwStatus = first ? MFT_OUTPUT_DATA_BUFFER_INCOMPLETE : 0;
+        output->pEvents = nullptr;
+        delete frame;
+        return S_OK;
+    }
+
+private:
+    struct Lock {
+        CRITICAL_SECTION &section;
+        explicit Lock(CRITICAL_SECTION &s) : section(s) { EnterCriticalSection(&section); }
+        ~Lock() { LeaveCriticalSection(&section); }
+    };
+
+    ~Decoder()
+    {
+        Reset();
+        DeleteCriticalSection(&lock);
+        InterlockedDecrement(&Objects);
+    }
+
+    void DropFrames()
+    {
+        while (first) {
+            Frame *frame = first;
+            first = frame->next;
+            frame->sample->Release();
+            delete frame;
+        }
+        last = nullptr;
+    }
+
+    void Reset()
+    {
+        DropFrames();
+        if (decoder) h265dec_free(decoder);
+        decoder = nullptr;
+        if (device != INVALID_HANDLE_VALUE) CloseHandle(device);
+        device = INVALID_HANDLE_VALUE;
+        CoTaskMemFree(sequence);
+        sequence = nullptr;
+        sequenceBytes = 0;
+        ::Release(inputType);
+        ::Release(outputType);
+        fed = false;
+    }
+
+    HRESULT Start()
+    {
+        if (decoder) return S_OK;
+        device = OpenDevice();
+        if (device == INVALID_HANDLE_VALUE) return HRESULT_FROM_WIN32(GetLastError());
+        const H265DEC_CALLBACKS callbacks = { OnFormat, OnDecode, OnOutput };
+        decoder = h265dec_new(&callbacks, this);
+        return decoder ? S_OK : E_OUTOFMEMORY;
+    }
+
+    /* Refuse what the hardware path cannot do while another decoder can still be chosen. */
+    static bool Supported(const UINT8 *data, size_t size)
+    {
+        if (!data) return true;
+        H265_PARAMETERS *parameters = static_cast<H265_PARAMETERS *>(calloc(1, sizeof(H265_PARAMETERS)));
+        if (!parameters) return false;
+        bool ok = true;
+        for (size_t i = 0; i + 3 < size; ++i) {
+            if (data[i] || data[i + 1] || data[i + 2] != 1) continue;
+            size_t end = i + 3;
+            while (end + 3 <= size && !(!data[end] && !data[end + 1] && data[end + 2] == 1)) ++end;
+            if (end + 3 > size) end = size;
+            const UINT8 *nal = data + i + 3;
+            if (((nal[0] >> 1) & 63) == 33 && h265_parse_sps(parameters, nal, end - i - 3)) ok = false;
+        }
+        free(parameters);
+        return ok;
+    }
+
+    static int OnFormat(void *context, const H265_FORMAT *f)
+    {
+        Decoder *d = static_cast<Decoder *>(context);
+        PI5HEVC_SESSION_IN session = { f->width, f->height };
+        DWORD returned;
+        if (!DeviceIoControl(d->device, IOCTL_PI5HEVC_SESSION, &session, sizeof(session), nullptr, 0,
+                             &returned, nullptr)) {
+            d->failure = HRESULT_FROM_WIN32(GetLastError());
+            return -1;
+        }
+        d->format = *f;
+        return 0;
+    }
+
+    static int OnDecode(void *context, const void *job, size_t bytes)
+    {
+        Decoder *d = static_cast<Decoder *>(context);
+        PI5HEVC_DECODE_OUT out = {};
+        DWORD returned;
+        if (!DeviceIoControl(d->device, IOCTL_PI5HEVC_DECODE, const_cast<void *>(job), (DWORD)bytes,
+                             &out, sizeof(out), &returned, nullptr)) {
+            d->failure = HRESULT_FROM_WIN32(GetLastError());
+            return -1;
+        }
+        return out.Ok ? 0 : -1;
+    }
+
+    static int OnOutput(void *context, unsigned int slot, long long time)
+    {
+        Decoder *d = static_cast<Decoder *>(context);
+        const UINT32 w = d->format.picture_width, h = d->format.picture_height;
+        IMFMediaBuffer *buffer = nullptr;
+        IMF2DBuffer *flat = nullptr;
+        IMFSample *sample = nullptr;
+        BYTE *data = nullptr;
+        LONG pitch = 0;
+        DWORD bytes = 0, returned = 0;
+        int result = -1;
+
+        HRESULT hr = MFCreate2DMediaBuffer(w, h, MFVideoFormat_NV12.Data1, FALSE, &buffer);
+        if (SUCCEEDED(hr)) hr = buffer->QueryInterface(IID_PPV_ARGS(&flat));
+        if (SUCCEEDED(hr)) hr = flat->GetContiguousLength(&bytes);
+        if (SUCCEEDED(hr)) hr = flat->Lock2D(&data, &pitch);
+        if (SUCCEEDED(hr)) {
+            PI5HEVC_NV12_IN read = { slot, (unsigned int)pitch, d->format.left, d->format.top, w, h };
+            const BOOL ok = pitch > 0 &&
+                DeviceIoControl(d->device, IOCTL_PI5HEVC_READ_NV12, &read, sizeof(read), data,
+                                (DWORD)pitch * (h + h / 2), &returned, nullptr);
+            flat->Unlock2D();
+            if (!ok) hr = E_FAIL;
+        }
+        if (SUCCEEDED(hr)) hr = buffer->SetCurrentLength(bytes);
+        if (SUCCEEDED(hr)) hr = MFCreateSample(&sample);
+        if (SUCCEEDED(hr)) hr = sample->AddBuffer(buffer);
+        if (SUCCEEDED(hr)) hr = sample->SetSampleTime(time);
+        if (SUCCEEDED(hr) && d->duration) hr = sample->SetSampleDuration(d->duration);
+        if (SUCCEEDED(hr)) {
+            Frame *frame = new (std::nothrow) Frame{ sample, w, h, nullptr };
+            if (frame) {
+                if (d->last) d->last->next = frame;
+                else d->first = frame;
+                d->last = frame;
+                sample = nullptr;
+                result = 0;
+            }
+        }
+        if (result) d->failure = FAILED(hr) ? hr : E_OUTOFMEMORY;
+        ::Release(sample);
+        ::Release(flat);
+        ::Release(buffer);
+        return result;
+    }
+
+    HRESULT MakeOutputType(IMFMediaType **out)
+    {
+        IMFMediaType *type = nullptr;
+        UINT32 numerator = 0, denominator = 0;
+        HRESULT hr = MFCreateMediaType(&type);
+        if (SUCCEEDED(hr)) hr = type->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Video);
+        if (SUCCEEDED(hr)) hr = type->SetGUID(MF_MT_SUBTYPE, MFVideoFormat_NV12);
+        if (SUCCEEDED(hr)) hr = MFSetAttributeSize(type, MF_MT_FRAME_SIZE, width, height);
+        if (SUCCEEDED(hr)) hr = type->SetUINT32(MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive);
+        if (SUCCEEDED(hr)) hr = type->SetUINT32(MF_MT_ALL_SAMPLES_INDEPENDENT, TRUE);
+        if (SUCCEEDED(hr)) hr = type->SetUINT32(MF_MT_FIXED_SIZE_SAMPLES, TRUE);
+        if (SUCCEEDED(hr)) hr = type->SetUINT32(MF_MT_SAMPLE_SIZE, width * height * 3 / 2);
+        if (SUCCEEDED(hr)) hr = type->SetUINT32(MF_MT_DEFAULT_STRIDE, width);
+        if (SUCCEEDED(hr) && inputType &&
+            SUCCEEDED(MFGetAttributeRatio(inputType, MF_MT_FRAME_RATE, &numerator, &denominator)))
+            hr = MFSetAttributeRatio(type, MF_MT_FRAME_RATE, numerator, denominator);
+        if (SUCCEEDED(hr) && inputType &&
+            SUCCEEDED(MFGetAttributeRatio(inputType, MF_MT_PIXEL_ASPECT_RATIO, &numerator, &denominator)))
+            hr = MFSetAttributeRatio(type, MF_MT_PIXEL_ASPECT_RATIO, numerator, denominator);
+        if (FAILED(hr)) ::Release(type);
+        *out = type;
+        return hr;
+    }
+
+    HRESULT Current(DWORD id, IMFMediaType *source, IMFMediaType **out)
+    {
+        if (id) return MF_E_INVALIDSTREAMNUMBER;
+        if (!out) return E_POINTER;
+        Lock hold(lock);
+        if (!source) return MF_E_TRANSFORM_TYPE_NOT_SET;
+        IMFMediaType *type = nullptr;
+        HRESULT hr = MFCreateMediaType(&type);
+        if (SUCCEEDED(hr)) hr = source->CopyAllItems(type);
+        if (FAILED(hr)) ::Release(type);
+        *out = type;
+        return hr;
+    }
+
+    long references = 1;
+    CRITICAL_SECTION lock;
+    IMFMediaType *inputType = nullptr, *outputType = nullptr;
+    UINT8 *sequence = nullptr;
+    UINT32 sequenceBytes = 0;
+    UINT32 width = 0, height = 0;
+    HANDLE device = INVALID_HANDLE_VALUE;
+    H265DEC *decoder = nullptr;
+    H265_FORMAT format = {};
+    Frame *first = nullptr, *last = nullptr;
+    LONGLONG duration = 0;
+    HRESULT failure = S_OK;
+    bool fed = false;
+};
+
+class Factory final : public IClassFactory {
+public:
+    STDMETHODIMP QueryInterface(REFIID iid, void **out) override
+    {
+        if (!out) return E_POINTER;
+        if (iid == __uuidof(IUnknown) || iid == __uuidof(IClassFactory)) {
+            *out = static_cast<IClassFactory *>(this);
+            return S_OK;
+        }
+        *out = nullptr;
+        return E_NOINTERFACE;
+    }
+    STDMETHODIMP_(ULONG) AddRef() override { return 2; }
+    STDMETHODIMP_(ULONG) Release() override { return 1; }
+    STDMETHODIMP CreateInstance(IUnknown *outer, REFIID iid, void **out) override
+    {
+        if (!out) return E_POINTER;
+        *out = nullptr;
+        if (outer) return CLASS_E_NOAGGREGATION;
+        Decoder *decoder = new (std::nothrow) Decoder();
+        if (!decoder) return E_OUTOFMEMORY;
+        const HRESULT hr = decoder->QueryInterface(iid, out);
+        decoder->Release();
+        return hr;
+    }
+    STDMETHODIMP LockServer(BOOL lockIt) override
+    {
+        if (lockIt) InterlockedIncrement(&Objects);
+        else InterlockedDecrement(&Objects);
+        return S_OK;
+    }
+};
+
+static Factory TheFactory;
+
+STDAPI DllGetClassObject(REFCLSID clsid, REFIID iid, void **out)
+{
+    if (clsid != CLSID_Pi5HevcDecoder) return CLASS_E_CLASSNOTAVAILABLE;
+    return TheFactory.QueryInterface(iid, out);
+}
+
+STDAPI DllCanUnloadNow()
+{
+    return Objects ? S_FALSE : S_OK;
+}
+
+static LONG SetString(HKEY root, const wchar_t *path, const wchar_t *name, const wchar_t *value)
+{
+    return RegSetKeyValueW(root, path, name, REG_SZ, value, (DWORD)((wcslen(value) + 1) * sizeof(wchar_t)));
+}
+
+STDAPI DllRegisterServer()
+{
+    wchar_t module[MAX_PATH], key[128];
+    if (!GetModuleFileNameW(Module, module, MAX_PATH)) return HRESULT_FROM_WIN32(GetLastError());
+    swprintf_s(key, L"SOFTWARE\\Classes\\CLSID\\%s", ClsidText);
+    LONG error = SetString(HKEY_LOCAL_MACHINE, key, nullptr, FriendlyName);
+    swprintf_s(key, L"SOFTWARE\\Classes\\CLSID\\%s\\InprocServer32", ClsidText);
+    if (!error) error = SetString(HKEY_LOCAL_MACHINE, key, nullptr, module);
+    if (!error) error = SetString(HKEY_LOCAL_MACHINE, key, L"ThreadingModel", L"Both");
+    if (error) return HRESULT_FROM_WIN32(error);
+    MFT_REGISTER_TYPE_INFO input[2] = { { MFMediaType_Video, MFVideoFormat_HEVC },
+                                        { MFMediaType_Video, MFVideoFormat_HEVC_ES } };
+    MFT_REGISTER_TYPE_INFO output = { MFMediaType_Video, MFVideoFormat_NV12 };
+    return MFTRegister(CLSID_Pi5HevcDecoder, MFT_CATEGORY_VIDEO_DECODER, const_cast<LPWSTR>(FriendlyName),
+                       MFT_ENUM_FLAG_SYNCMFT, 2, input, 1, &output, nullptr);
+}
+
+STDAPI DllUnregisterServer()
+{
+    wchar_t key[128];
+    MFTUnregister(CLSID_Pi5HevcDecoder);
+    swprintf_s(key, L"SOFTWARE\\Classes\\CLSID\\%s", ClsidText);
+    RegDeleteTreeW(HKEY_LOCAL_MACHINE, key);
+    return S_OK;
+}
+
+BOOL WINAPI DllMain(HINSTANCE instance, DWORD reason, LPVOID)
+{
+    if (reason == DLL_PROCESS_ATTACH) {
+        Module = instance;
+        DisableThreadLibraryCalls(instance);
+    }
+    return TRUE;
+}
