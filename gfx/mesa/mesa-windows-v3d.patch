@@ -371,7 +371,7 @@ index 4697c86..69a67ba 100644
  #else
  #define LOG_ENTRYPOINT() (void)0
 diff --git a/src/gallium/frontends/d3d10umd/Device.cpp b/src/gallium/frontends/d3d10umd/Device.cpp
-index c4014ce..e38aa61 100644
+index c4014ce..8d55ad1 100644
 --- a/src/gallium/frontends/d3d10umd/Device.cpp
 +++ b/src/gallium/frontends/d3d10umd/Device.cpp
 @@ -52,6 +52,7 @@
@@ -382,7 +382,7 @@ index c4014ce..e38aa61 100644
  
  EXTERN_C struct pipe_screen *
  d3d10_create_screen(gdikmt_device *device);
-@@ -912,6 +913,33 @@ CalcPrivateDeviceSize(D3D10DDI_HADAPTER hAdapter,                          // IN
+@@ -912,6 +913,38 @@ CalcPrivateDeviceSize(D3D10DDI_HADAPTER hAdapter,                          // IN
     return sizeof(Device);
  }
  
@@ -400,15 +400,20 @@ index c4014ce..e38aa61 100644
 +#endif
 +
 +#ifdef PI5_V3D
-+/* Diagnosis switches: 1 = no kernel context, 2 = only basic format flags,
-+ * 4 = no multisampling. */
-+static unsigned
++/* How multisampling and format support are reported; PI5_MESA_TEST overrides.
++ * 1 = no kernel context, 2 = only the format flags of Direct3D 10,
++ * 4 = no multisampling, 8 = offer 2x as well and give it 4x,
++ * 16 = no multisampling for 128-bit formats, 32 = one quality level for 1x. */
++unsigned
 +Pi5TestFlags()
 +{
-+   char value[4];
-+   DWORD n = GetEnvironmentVariableA("PI5_MESA_TEST", value, sizeof value);
-+   /* Multisampling is not offered yet: Windows rejects the current answers. */
-+   return n == 1 && value[0] >= '0' && value[0] <= '7' ? value[0] - '0' : 6;
++   static int flags = -1;
++   if (flags < 0) {
++      char value[8];
++      DWORD n = GetEnvironmentVariableA("PI5_MESA_TEST", value, sizeof value);
++      flags = n && n < sizeof value ? atoi(value) : 6;
++   }
++   return flags;
 +}
 +#endif
 +
@@ -416,7 +421,7 @@ index c4014ce..e38aa61 100644
  /*
   * ----------------------------------------------------------------------
   *
-@@ -930,6 +958,8 @@ CreateDevice(D3D10DDI_HADAPTER hAdapter,                 // IN
+@@ -930,6 +963,8 @@ CreateDevice(D3D10DDI_HADAPTER hAdapter,                 // IN
     LOG_ENTRYPOINT();
  
  
@@ -425,7 +430,7 @@ index c4014ce..e38aa61 100644
     switch (pCreateData->Interface) {
     case D3D10_0_DDI_INTERFACE_VERSION:
     case D3D10_0_x_DDI_INTERFACE_VERSION:
-@@ -978,6 +1008,22 @@ CreateDevice(D3D10DDI_HADAPTER hAdapter,                 // IN
+@@ -978,6 +1013,22 @@ CreateDevice(D3D10DDI_HADAPTER hAdapter,                 // IN
     if (FAILED(residency_hr))
        return residency_hr;
  
@@ -448,7 +453,7 @@ index c4014ce..e38aa61 100644
     pDevice->hRTCoreLayer = pCreateData->hRTCoreLayer;
     pDevice->UMCallbacks = *pCreateData->pUMCallbacks;
  
-@@ -990,6 +1036,9 @@ CreateDevice(D3D10DDI_HADAPTER hAdapter,                 // IN
+@@ -990,6 +1041,9 @@ CreateDevice(D3D10DDI_HADAPTER hAdapter,                 // IN
        yttrium_gdi_user_logf("d3d10umd: CreateDevice failed to create pipe screen hAdapter=%p hDevice=%p\n",
                              hAdapter.pDrvPrivate,
                              pCreateData->hDrvDevice.pDrvPrivate);
@@ -458,7 +463,7 @@ index c4014ce..e38aa61 100644
        pDevice->device.base.destroy(&pDevice->device.base);
        mtx_destroy(&pDevice->CreateResourceMtx);
        return E_FAIL;
-@@ -1003,6 +1052,9 @@ CreateDevice(D3D10DDI_HADAPTER hAdapter,                 // IN
+@@ -1003,6 +1057,9 @@ CreateDevice(D3D10DDI_HADAPTER hAdapter,                 // IN
                              pCreateData->hDrvDevice.pDrvPrivate,
                              screen);
        screen->destroy(screen);
@@ -468,7 +473,7 @@ index c4014ce..e38aa61 100644
        pDevice->device.base.destroy(&pDevice->device.base);
        mtx_destroy(&pDevice->CreateResourceMtx);
        return E_FAIL;
-@@ -1018,6 +1070,9 @@ CreateDevice(D3D10DDI_HADAPTER hAdapter,                 // IN
+@@ -1018,6 +1075,9 @@ CreateDevice(D3D10DDI_HADAPTER hAdapter,                 // IN
                              pipe);
        pipe->destroy(pipe);
        screen->destroy(screen);
@@ -478,7 +483,7 @@ index c4014ce..e38aa61 100644
        pDevice->device.base.destroy(&pDevice->device.base);
        mtx_destroy(&pDevice->CreateResourceMtx);
        return E_FAIL;
-@@ -1051,6 +1106,9 @@ CreateDevice(D3D10DDI_HADAPTER hAdapter,                 // IN
+@@ -1051,6 +1111,9 @@ CreateDevice(D3D10DDI_HADAPTER hAdapter,                 // IN
        cso_destroy_context(cso);
        pipe->destroy(pipe);
        screen->destroy(screen);
@@ -488,7 +493,7 @@ index c4014ce..e38aa61 100644
        pDevice->device.base.destroy(&pDevice->device.base);
        mtx_destroy(&pDevice->CreateResourceMtx);
        return E_FAIL;
-@@ -1374,6 +1432,14 @@ CreateDevice(D3D10DDI_HADAPTER hAdapter,                 // IN
+@@ -1374,6 +1437,14 @@ CreateDevice(D3D10DDI_HADAPTER hAdapter,                 // IN
           _RotateResourceIdentities;
        pCreateData->DXGIBaseDDI.pDXGIDDIBaseFunctions->pfnBlt =
           _Blt;
@@ -503,7 +508,7 @@ index c4014ce..e38aa61 100644
     }
  
     return S_OK;
-@@ -1472,6 +1538,9 @@ DestroyDevice(D3D10DDI_HDEVICE hDevice)   // IN
+@@ -1472,6 +1543,9 @@ DestroyDevice(D3D10DDI_HDEVICE hDevice)   // IN
                   pDevice, NULL, 0, 0, 0,
                   (uint64_t)(uintptr_t)pDevice->screen);
     pDevice->screen->destroy(pDevice->screen);
@@ -513,7 +518,7 @@ index c4014ce..e38aa61 100644
     pDevice->device.base.destroy(&pDevice->device.base);
     ResourceEvent(RESOURCE_EVENT_DEVICE_DESTROY_END,
                   (uint64_t)(uintptr_t)hDevice.pDrvPrivate,
-@@ -1571,6 +1640,9 @@ FlushDevice(D3D10DDI_HDEVICE hDevice)
+@@ -1571,6 +1645,9 @@ FlushDevice(D3D10DDI_HDEVICE hDevice)
  
     yttrium_gdi_flush_labeled(pipe, NULL, 0,
                               "D3D10 DDI Flush");
@@ -523,7 +528,7 @@ index c4014ce..e38aa61 100644
     return true;
  }
  
-@@ -1870,8 +1942,8 @@ is_logic_op_format_supported(DXGI_FORMAT format)
+@@ -1870,8 +1947,8 @@ is_logic_op_format_supported(DXGI_FORMAT format)
  }
  #endif
  
@@ -534,7 +539,7 @@ index c4014ce..e38aa61 100644
                     DXGI_FORMAT Format,       // IN
                     __out UINT *pFormatCaps)  // OUT
  {
-@@ -1973,6 +2045,24 @@ CheckFormatSupport(D3D10DDI_HDEVICE hDevice, // IN
+@@ -1973,6 +2050,30 @@ CheckFormatSupport(D3D10DDI_HDEVICE hDevice, // IN
     }
  }
  
@@ -548,7 +553,13 @@ index c4014ce..e38aa61 100644
 +   if (Pi5TestFlags() & 2)
 +      *pFormatCaps &= D3D10_DDI_FORMAT_SUPPORT_SHADER_SAMPLE |
 +                      D3D10_DDI_FORMAT_SUPPORT_RENDERTARGET |
-+                      D3D10_DDI_FORMAT_SUPPORT_BLENDABLE;
++                      D3D10_DDI_FORMAT_SUPPORT_BLENDABLE |
++                      D3D10_DDI_FORMAT_SUPPORT_MULTISAMPLE_RENDERTARGET |
++                      D3D10_DDI_FORMAT_SUPPORT_MULTISAMPLE_LOAD;
++   if ((Pi5TestFlags() & 16) && Format >= DXGI_FORMAT_R32G32B32A32_TYPELESS &&
++       Format <= DXGI_FORMAT_R32G32B32A32_SINT)
++      *pFormatCaps &= ~(D3D10_DDI_FORMAT_SUPPORT_MULTISAMPLE_RENDERTARGET |
++                        D3D10_DDI_FORMAT_SUPPORT_MULTISAMPLE_LOAD);
 +   if (Pi5TestFlags() & 4)
 +      *pFormatCaps &= ~(D3D10_DDI_FORMAT_SUPPORT_MULTISAMPLE_RENDERTARGET |
 +                        D3D10_DDI_FORMAT_SUPPORT_MULTISAMPLE_LOAD);
@@ -559,13 +570,18 @@ index c4014ce..e38aa61 100644
  
  /*
   * ----------------------------------------------------------------------
-@@ -1993,6 +2083,16 @@ CheckMultisampleQualityLevels(D3D10DDI_HDEVICE hDevice,        // IN
+@@ -1993,6 +2094,21 @@ CheckMultisampleQualityLevels(D3D10DDI_HDEVICE hDevice,        // IN
                                __out UINT *pNumQualityLevels)   // OUT
  {
     *pNumQualityLevels = 0;
 +#ifdef PI5_V3D
 +   DebugPrintf("multisample format %u count %u\n", (unsigned)Format, SampleCount);
-+   if (Pi5TestFlags() & 4) {
++   if ((Pi5TestFlags() & 16) && Format >= DXGI_FORMAT_R32G32B32A32_TYPELESS &&
++       Format <= DXGI_FORMAT_R32G32B32A32_SINT && SampleCount > 1)
++      return;
++   if ((Pi5TestFlags() & 8) && SampleCount == 2)
++      SampleCount = 4;
++   if (((Pi5TestFlags() & 32) && SampleCount == 1) || (Pi5TestFlags() & 4)) {
 +      UINT caps;
 +      CheckFormatSupportImpl(hDevice, Format, &caps);
 +      *pNumQualityLevels =
@@ -576,6 +592,16 @@ index c4014ce..e38aa61 100644
  
     if (!IsYttriumMsaaFormat(Format) ||
         IsYttriumMsaaDepthStencilLoadOnlyFormat(Format) ||
+@@ -2005,6 +2121,9 @@ CheckMultisampleQualityLevels(D3D10DDI_HDEVICE hDevice,        // IN
+ 
+    if (IsYttriumMsaaFormatSupported(pipe->screen, Format, SampleCount))
+       *pNumQualityLevels = 1;
++#ifdef PI5_V3D
++   DebugPrintf("multisample answer %u\n", *pNumQualityLevels);
++#endif
+ }
+ 
+ 
 diff --git a/src/gallium/frontends/d3d10umd/DxgiFns.cpp b/src/gallium/frontends/d3d10umd/DxgiFns.cpp
 index 6171aa8..b28edd5 100644
 --- a/src/gallium/frontends/d3d10umd/DxgiFns.cpp
@@ -1111,7 +1137,7 @@ index 0000000..5f0e716
 +
 +#endif
 diff --git a/src/gallium/frontends/d3d10umd/Resource.cpp b/src/gallium/frontends/d3d10umd/Resource.cpp
-index 7b06c02..44c2ea0 100644
+index 7b06c02..a938882 100644
 --- a/src/gallium/frontends/d3d10umd/Resource.cpp
 +++ b/src/gallium/frontends/d3d10umd/Resource.cpp
 @@ -54,6 +54,7 @@
@@ -1122,19 +1148,22 @@ index 7b06c02..44c2ea0 100644
  
  
  #define CONSTANT_PUBLICATION_NONTEMPORAL_MIN_SIZE (4u * 1024u)
-@@ -1007,6 +1008,11 @@ CreateResource(D3D10DDI_HDEVICE hDevice,                                // IN
+@@ -1007,6 +1008,14 @@ CreateResource(D3D10DDI_HDEVICE hDevice,                                // IN
        templat.flags |= YTTRIUM_GDI_RESOURCE_FLAG_OPTIMAL_SHARED;
     }
  
 +#ifdef PI5_V3D
 +   /* Sharing goes through a separate Windows allocation. */
++   /* The GPU only has 4x. A program that asks for 2x gets the better picture. */
++   if (templat.nr_samples == 2)
++      templat.nr_samples = templat.nr_storage_samples = 4;
 +   templat.bind &= ~(PIPE_BIND_SHARED | PIPE_BIND_DISPLAY_TARGET | PIPE_BIND_SCANOUT);
 +#endif
 +
     if (templat.target != PIPE_BUFFER) {
        if (!is_resource_format_supported(screen, &templat) &&
            !try_resource_format_fallback(screen, &templat)) {
-@@ -1023,6 +1029,16 @@ CreateResource(D3D10DDI_HDEVICE hDevice,                                // IN
+@@ -1023,6 +1032,16 @@ CreateResource(D3D10DDI_HDEVICE hDevice,                                // IN
        SetError(hDevice, E_OUTOFMEMORY);
        goto unlock;
     }
@@ -1151,7 +1180,7 @@ index 7b06c02..44c2ea0 100644
     ResourceEvent(RESOURCE_EVENT_CREATE,
                   (uint64_t)(uintptr_t)hResource.pDrvPrivate,
                   (const void *)(uintptr_t)hRTResource.handle,
-@@ -1207,6 +1223,22 @@ OpenResource(D3D10DDI_HDEVICE hDevice,                            // IN
+@@ -1207,6 +1226,22 @@ OpenResource(D3D10DDI_HDEVICE hDevice,                            // IN
     LOG_ENTRYPOINT();
     
     Device *pDevice = CastDevice(hDevice);
@@ -1174,7 +1203,7 @@ index 7b06c02..44c2ea0 100644
     if (!pDevice->screen->resource_from_handle) {
        SetError(hDevice, E_OUTOFMEMORY);
        return;
-@@ -1321,6 +1353,10 @@ DestroyResource(D3D10DDI_HDEVICE hDevice,       // IN
+@@ -1321,6 +1356,10 @@ DestroyResource(D3D10DDI_HDEVICE hDevice,       // IN
        }
     }
  
@@ -1185,7 +1214,7 @@ index 7b06c02..44c2ea0 100644
     ReleaseResourceContents(pipe, pResource);
     ResourceEvent(RESOURCE_EVENT_DESTROY_END,
                   (uint64_t)(uintptr_t)hResource.pDrvPrivate,
-@@ -1600,6 +1636,10 @@ ResourceCopy(D3D10DDI_HDEVICE hDevice,          // IN
+@@ -1600,6 +1639,10 @@ ResourceCopy(D3D10DDI_HDEVICE hDevice,          // IN
     struct pipe_context *pipe = pDevice->pipe;
     Resource *pDstResource = CastResource(hDstResource);
     Resource *pSrcResource = CastResource(hSrcResource);
@@ -1196,7 +1225,7 @@ index 7b06c02..44c2ea0 100644
  
     if (!RestoreConstantBufferOriginal(
            pDevice, pSrcResource, "resource copy reads original storage") ||
-@@ -1718,6 +1758,10 @@ ResourceCopyRegion(D3D10DDI_HDEVICE hDevice,                // IN
+@@ -1718,6 +1761,10 @@ ResourceCopyRegion(D3D10DDI_HDEVICE hDevice,                // IN
     struct pipe_context *pipe = pDevice->pipe;
     Resource *pDstResource = CastResource(hDstResource);
     Resource *pSrcResource = CastResource(hSrcResource);
