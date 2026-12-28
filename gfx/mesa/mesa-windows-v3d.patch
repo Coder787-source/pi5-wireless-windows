@@ -179,6 +179,32 @@ index ac7b2bf..fc8a17c 100644
          (void)mtx_init(&screen->bo_handles_mutex, mtx_plain);
          screen->bo_handles = util_hash_table_create_ptr_keys();
  
+diff --git a/src/gallium/drivers/v3d/v3dx_emit.c b/src/gallium/drivers/v3d/v3dx_emit.c
+index 0980707..091dea5 100644
+--- a/src/gallium/drivers/v3d/v3dx_emit.c
++++ b/src/gallium/drivers/v3d/v3dx_emit.c
+@@ -346,7 +346,10 @@ v3dX(emit_state)(struct pipe_context *pctx)
+                         config.early_z_updates_enable =
+                                 (job->ez_state != V3D_EZ_DISABLED);
+ #endif
+-                        if (v3d->zsa->base.depth_enabled) {
++                        /* Direct3D leaves the depth test on with no depth
++                         * buffer bound, and then every fragment passes.
++                         */
++                        if (v3d->zsa->base.depth_enabled && job->zsbuf.texture) {
+                                 config.z_updates_enable =
+                                         v3d->zsa->base.depth_writemask;
+ #if V3D_VERSION == 42
+@@ -360,7 +363,8 @@ v3dX(emit_state)(struct pipe_context *pctx)
+                         }
+ 
+                         config.stencil_enable =
+-                                v3d->zsa->base.stencil[0].enabled;
++                                v3d->zsa->base.stencil[0].enabled &&
++                                job->zsbuf.texture;
+ 
+                         /* Use nicer line caps when line smoothing is
+                          * enabled
 diff --git a/src/gallium/frontends/d3d10umd/Adapter.cpp b/src/gallium/frontends/d3d10umd/Adapter.cpp
 index b9d75f8..257eb15 100644
 --- a/src/gallium/frontends/d3d10umd/Adapter.cpp
@@ -491,6 +517,20 @@ index c4014ce..08f9ccf 100644
  
     if (!IsYttriumMsaaFormat(Format) ||
         IsYttriumMsaaDepthStencilLoadOnlyFormat(Format) ||
+diff --git a/src/gallium/frontends/d3d10umd/OutputMerger.cpp b/src/gallium/frontends/d3d10umd/OutputMerger.cpp
+index b6ede53..f8583a2 100644
+--- a/src/gallium/frontends/d3d10umd/OutputMerger.cpp
++++ b/src/gallium/frontends/d3d10umd/OutputMerger.cpp
+@@ -108,7 +108,8 @@ UpdateFramebufferForcedSampleCount(Device *pDevice)
+       ApplyForcedSampleCount(&pDevice->fb.cbufs[i], forced_sample_count);
+    ApplyForcedSampleCount(&pDevice->fb.zsbuf, forced_sample_count);
+ 
+-   pDevice->fb.samples = forced_sample_count ? forced_sample_count : 1;
++   /* Zero, not one: drivers take any other value as a request for MSAA. */
++   pDevice->fb.samples = forced_sample_count;
+ }
+ 
+ static void
 diff --git a/src/gallium/frontends/d3d10umd/State.h b/src/gallium/frontends/d3d10umd/State.h
 index f64ce99..a44ddf0 100644
 --- a/src/gallium/frontends/d3d10umd/State.h
