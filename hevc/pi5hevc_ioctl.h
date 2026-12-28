@@ -1,0 +1,55 @@
+/* SPDX-License-Identifier: GPL-2.0 */
+/* The interface between the decoder driver and user mode. All sizes in bytes. */
+#ifndef PI5HEVC_IOCTL_H
+#define PI5HEVC_IOCTL_H
+
+#define PI5HEVC_USER_PATH "\\\\.\\Pi5Hevc"
+#define PI5HEVC_SLOTS 17
+#define PI5HEVC_MAX_WIDTH 1920
+#define PI5HEVC_MAX_HEIGHT 1088
+#define PI5HEVC_MAX_COMMANDS 0x40000
+#define PI5HEVC_MAX_BITSTREAM (8 * 1024 * 1024)
+
+#define IOCTL_PI5HEVC_SESSION CTL_CODE(0x8272UL, 0x800, METHOD_BUFFERED, FILE_ANY_ACCESS)
+#define IOCTL_PI5HEVC_DECODE  CTL_CODE(0x8272UL, 0x801, METHOD_BUFFERED, FILE_ANY_ACCESS)
+/* Input: a slot number. Output: the luma then chroma column buffers. */
+#define IOCTL_PI5HEVC_READ    CTL_CODE(0x8272UL, 0x802, METHOD_OUT_DIRECT, FILE_ANY_ACCESS)
+
+/* Width a multiple of 128, height a multiple of 8. Luma is width*height bytes in columns
+ * 128 wide; chroma (interleaved Cb, Cr) is half that, in columns of height/2 rows. */
+typedef struct PI5HEVC_SESSION_IN {
+    unsigned int Width, Height;
+} PI5HEVC_SESSION_IN;
+
+/* Followed by CommandCount 64-bit commands (register | value << 32), then the bitstream. */
+typedef struct PI5HEVC_DECODE_IN {
+    unsigned int DstSlot;
+    unsigned int RefSlot[16];
+    unsigned int ColSlot; /* 0xFFFFFFFF: no collocated picture */
+    unsigned int WriteMv;
+    unsigned int Config2, FrameSize, CurrPoc, HeightInCtbs;
+    unsigned int CommandCount, BitstreamBytes;
+    unsigned int Reserved; /* keeps the commands 8-byte aligned */
+} PI5HEVC_DECODE_IN;
+
+typedef struct PI5HEVC_DECODE_OUT {
+    unsigned int Ok;
+    unsigned int Stage;     /* 1 or 2: the hardware phase that failed */
+    unsigned int TimedOut;
+    unsigned int Status, CfStatus, CfNum;
+    unsigned int Phase1Us, Phase2Us;
+} PI5HEVC_DECODE_OUT;
+
+/* A test file is a header, then per frame: PI5HEVC_JOB, then a PI5HEVC_DECODE_IN
+ * with its commands and bitstream (InputBytes in all). */
+#define PI5HEVC_FILE_MAGIC 0x314A5648 /* "HVJ1" */
+typedef struct PI5HEVC_FILE {
+    unsigned int Magic, Frames, Width, Height, PictureWidth, PictureHeight;
+} PI5HEVC_FILE;
+typedef struct PI5HEVC_JOB {
+    unsigned int InputBytes;
+    int Poc;
+    unsigned char Md5[16]; /* of the software-decoded I420 picture */
+} PI5HEVC_JOB;
+
+#endif

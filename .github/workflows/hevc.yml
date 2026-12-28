@@ -56,12 +56,19 @@ jobs:
             /D_ARM64_ /DARM64 /D_WIN64 /D_UNICODE /DUNICODE /DKMDF_VERSION_MAJOR=1 /DKMDF_VERSION_MINOR=33 /DNTDDI_VERSION=0x0A000010 `
             /external:anglebrackets /external:W0 "/external:I$($t.MsvcRoot)\include" "/external:I$($t.KitInc)\km" `
             "/external:I$($t.KitInc)\shared" "/external:I$($t.KitInc)\ucrt" "/external:I$($t.KitInc)\km\crt" "/external:I$($t.WdfInc)" `
-            /Foobj\pi5hevc.obj hevc\pi5hevc.c
+            /Foobj\ /MP hevc\pi5hevc.c hevc\decode.c
           if ($LASTEXITCODE) { throw 'did not compile' }
           & $t.LinkExe /NOLOGO /DRIVER /NODEFAULTLIB /SUBSYSTEM:NATIVE,10.00 /MACHINE:ARM64 /ENTRY:FxDriverEntry `
             "/LIBPATH:$($t.KitLib)\km\arm64" "/LIBPATH:$($t.WdfLib)" "/LIBPATH:$($t.MsvcRoot)\lib\spectre\arm64" "/LIBPATH:$($t.MsvcRoot)\lib\arm64" `
-            ntoskrnl.lib hal.lib wdfldr.lib wdfdriverentry.lib BufferOverflowFastFailK.lib libcntpr.lib /OUT:out\pi5hevc.sys obj\pi5hevc.obj
+            ntoskrnl.lib hal.lib wdfldr.lib wdfdriverentry.lib BufferOverflowFastFailK.lib libcntpr.lib /OUT:out\pi5hevc.sys obj\pi5hevc.obj obj\decode.obj
           if ($LASTEXITCODE) { throw 'did not link' }
+          New-Item tool -ItemType Directory -Force | Out-Null
+          & $t.ClExe /nologo /W4 /WX /O2 /MT /external:anglebrackets /external:W0 /Ihevc `
+            "/external:I$($t.MsvcRoot)\include" "/external:I$($t.KitInc)\um" "/external:I$($t.KitInc)\shared" "/external:I$($t.KitInc)\ucrt" `
+            /Fotool\ hevc\tool\pi5hevctest.c /link /MACHINE:ARM64 /OUT:tool\pi5hevctest.exe bcrypt.lib `
+            "/LIBPATH:$($t.MsvcRoot)\lib\arm64" "/LIBPATH:$($t.KitLib)\um\arm64" "/LIBPATH:$($t.KitLib)\ucrt\arm64"
+          if ($LASTEXITCODE) { throw 'test tool did not build' }
+          Copy-Item hevc\test\*.job tool
           Copy-Item hevc\pi5hevc.inf, hevc\LICENSE out
           $cert = New-SelfSignedCertificate -Type CodeSigningCert -Subject 'CN=Pi 5 HEVC test build' `
             -CertStoreLocation Cert:\CurrentUser\My -HashAlgorithm SHA256 -NotAfter (Get-Date).AddYears(5)
@@ -76,3 +83,10 @@ jobs:
           name: pi5-hevc
           if-no-files-found: error
           path: out
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pi5-hevc-test
+          if-no-files-found: error
+          path: |
+            tool
+            !tool/*.obj

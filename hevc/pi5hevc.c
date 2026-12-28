@@ -1,10 +1,14 @@
 // SPDX-License-Identifier: GPL-2.0
-// First stage of a Windows port of Linux's Raspberry Pi HEVC decoder (hevc_d,
-// Copyright (C) Raspberry Pi Ltd): power the block up through the firmware mailbox,
-// read its version, put the clock back, and record what happened in
-// Services\pi5hevc\Parameters. It does not decode yet.
+// A Windows port of Linux's Raspberry Pi HEVC decoder (hevc_d, Copyright (C) Raspberry
+// Pi Ltd). At start it powers the block up through the firmware mailbox, reads its version,
+// puts the clock back and records that in Services\pi5hevc\Parameters. Administrators can
+// then decode frames through \\.\Pi5Hevc (pi5hevc_ioctl.h, decode.c).
 #include <ntddk.h>
 #include <wdf.h>
+#include "pi5hevc_ioctl.h"
+#include "decode.h"
+
+WDF_DECLARE_CONTEXT_TYPE_WITH_NAME(DECODER, DecoderOf)
 
 #define HEVC_CLOCK_ID 11
 #define RPI_VERSION 60
@@ -21,6 +25,8 @@
 DRIVER_INITIALIZE DriverEntry;
 EVT_WDF_DRIVER_DEVICE_ADD EvtDeviceAdd;
 EVT_WDF_DEVICE_PREPARE_HARDWARE EvtPrepareHardware;
+EVT_WDF_DEVICE_RELEASE_HARDWARE EvtReleaseHardware;
+EVT_WDF_IO_QUEUE_IO_DEVICE_CONTROL EvtDeviceControl;
 
 static void Record(WDFKEY key, PCWSTR name, ULONG value)
 {
@@ -108,7 +114,7 @@ NTSTATUS EvtPrepareHardware(WDFDEVICE device, WDFCMRESLIST raw, WDFCMRESLIST tra
     NTSTATUS status;
     UNICODE_STRING touchingName;
 
-    UNREFERENCED_PARAMETER(device);
+    DECODER *decoder = DecoderOf(device);
     UNREFERENCED_PARAMETER(raw);
     RtlInitUnicodeString(&touchingName, L"Touching");
     for (i = 0; i < WdfCmResourceListGetCount(translated); ++i) {
@@ -117,6 +123,12 @@ NTSTATUS EvtPrepareHardware(WDFDEVICE device, WDFCMRESLIST raw, WDFCMRESLIST tra
     }
     if (found != 2 || memory[0]->u.Memory.Length < 0x100 || memory[1]->u.Memory.Length < 4)
         return STATUS_DEVICE_CONFIGURATION_ERROR;
+    if (memory[0]->u.Memory.Length >= 0xA000) {
+        decoder->HevcLength = memory[0]->u.Memory.Length;
+        decoder->IntcLength = memory[1]->u.Memory.Length;
+        decoder->Hevc = MmMapIoSpaceEx(memory[0]->u.Memory.Start, decoder->HevcLength, PAGE_READWRITE | PAGE_NOCACHE);
+        decoder->Intc = MmMapIoSpaceEx(memory[1]->u.Memory.Start, decoder->IntcLength, PAGE_READWRITE | PAGE_NOCACHE);
+    }
 
     status = WdfDriverOpenParametersRegistryKey(WdfGetDriver(), KEY_READ | KEY_WRITE, WDF_NO_OBJECT_ATTRIBUTES, &key);
     if (!NT_SUCCESS(status)) return status;
@@ -171,15 +183,110 @@ done:
 }
 
 _Use_decl_annotations_
+NTSTATUS EvtReleaseHardware(WDFDEVICE device, WDFCMRESLIST translated)
+{
+    DECODER *decoder = DecoderOf(device);
+    UNREFERENCED_PARAMETER(translated);
+    DecodeFree(decoder);
+    if (decoder->Hevc != NULL) MmUnmapIoSpace(decoder->Hevc, decoder->HevcLength);
+    if (decoder->Intc != NULL) MmUnmapIoSpace(decoder->Intc, decoder->IntcLength);
+    decoder->Hevc = decoder->Intc = NULL;
+    return STATUS_SUCCESS;
+}
+
+/* The decoder is only usable with its clock running, and that is lost over sleep. */
+static NTSTATUS ClockOn(VOID)
+{
+    ULONG maxRate = 0, state = 0;
+    NTSTATUS status = Clock(TAG_GET_MAX_RATE, 0, 2, &maxRate);
+    if (NT_SUCCESS(status)) status = Clock(TAG_SET_CLOCK_STATE, 1, 2, NULL);
+    if (NT_SUCCESS(status)) status = Clock(TAG_SET_CLOCK_RATE, maxRate, 3, NULL);
+    if (NT_SUCCESS(status)) status = Clock(TAG_GET_CLOCK_STATE, 0, 2, &state);
+    if (NT_SUCCESS(status) && (state & 3) != 1) status = STATUS_DEVICE_NOT_READY;
+    return status;
+}
+
+_Use_decl_annotations_
+VOID EvtDeviceControl(WDFQUEUE queue, WDFREQUEST request, size_t outputLength, size_t inputLength, ULONG code)
+{
+    DECODER *decoder = DecoderOf(WdfIoQueueGetDevice(queue));
+    PVOID input = NULL, output = NULL;
+    size_t length = 0, returned = 0;
+    NTSTATUS status;
+
+    UNREFERENCED_PARAMETER(outputLength);
+    UNREFERENCED_PARAMETER(inputLength);
+    if (decoder->Hevc == NULL || decoder->Intc == NULL) {
+        status = STATUS_DEVICE_NOT_READY;
+        goto done;
+    }
+    status = WdfRequestRetrieveInputBuffer(request, sizeof(ULONG), &input, &length);
+    if (!NT_SUCCESS(status)) goto done;
+
+    if (code == IOCTL_PI5HEVC_SESSION) {
+        if (length != sizeof(PI5HEVC_SESSION_IN)) status = STATUS_INVALID_PARAMETER;
+        else {
+            status = ClockOn();
+            if (NT_SUCCESS(status)) status = DecodeSession(decoder, input);
+        }
+    } else if (code == IOCTL_PI5HEVC_DECODE) {
+        PI5HEVC_DECODE_OUT result = { 0 };
+        status = WdfRequestRetrieveOutputBuffer(request, sizeof(result), &output, NULL);
+        if (!NT_SUCCESS(status)) goto done;
+        /* Buffered: input and output are the same memory, so the result goes in last. */
+        status = ClockOn();
+        if (NT_SUCCESS(status)) status = DecodeFrame(decoder, input, length, &result);
+        if (NT_SUCCESS(status)) {
+            RtlCopyMemory(output, &result, sizeof(result));
+            returned = sizeof(result);
+        }
+    } else if (code == IOCTL_PI5HEVC_READ) {
+        ULONG slot = *(const ULONG *)input;
+        size_t size = 0;
+        status = WdfRequestRetrieveOutputBuffer(request, 1, &output, &size);
+        if (NT_SUCCESS(status)) status = DecodeRead(decoder, slot, output, size);
+        if (NT_SUCCESS(status)) returned = size;
+    } else {
+        status = STATUS_INVALID_DEVICE_REQUEST;
+    }
+done:
+    WdfRequestCompleteWithInformation(request, status, returned);
+}
+
+_Use_decl_annotations_
 NTSTATUS EvtDeviceAdd(WDFDRIVER driver, PWDFDEVICE_INIT init)
 {
+    UNICODE_STRING name, link, security;
     WDF_PNPPOWER_EVENT_CALLBACKS pnp;
+    WDF_OBJECT_ATTRIBUTES attributes;
+    WDF_IO_QUEUE_CONFIG queue;
     WDFDEVICE device;
+    NTSTATUS status;
+
     UNREFERENCED_PARAMETER(driver);
+    RtlInitUnicodeString(&name, L"\\Device\\Pi5Hevc");
+    RtlInitUnicodeString(&link, L"\\DosDevices\\Pi5Hevc");
+    RtlInitUnicodeString(&security, L"D:P(A;;GA;;;SY)(A;;GA;;;BA)"); /* system and administrators */
     WDF_PNPPOWER_EVENT_CALLBACKS_INIT(&pnp);
     pnp.EvtDevicePrepareHardware = EvtPrepareHardware;
+    pnp.EvtDeviceReleaseHardware = EvtReleaseHardware;
     WdfDeviceInitSetPnpPowerEventCallbacks(init, &pnp);
-    return WdfDeviceCreate(&init, WDF_NO_OBJECT_ATTRIBUTES, &device);
+    status = WdfDeviceInitAssignName(init, &name);
+    if (!NT_SUCCESS(status)) return status;
+    status = WdfDeviceInitAssignSDDLString(init, &security);
+    if (!NT_SUCCESS(status)) return status;
+    WdfDeviceInitSetCharacteristics(init, FILE_DEVICE_SECURE_OPEN, TRUE);
+
+    WDF_OBJECT_ATTRIBUTES_INIT_CONTEXT_TYPE(&attributes, DECODER);
+    attributes.ExecutionLevel = WdfExecutionLevelPassive;
+    status = WdfDeviceCreate(&init, &attributes, &device);
+    if (!NT_SUCCESS(status)) return status;
+    status = WdfDeviceCreateSymbolicLink(device, &link);
+    if (!NT_SUCCESS(status)) return status;
+    /* One request at a time: there is one decoder. */
+    WDF_IO_QUEUE_CONFIG_INIT_DEFAULT_QUEUE(&queue, WdfIoQueueDispatchSequential);
+    queue.EvtIoDeviceControl = EvtDeviceControl;
+    return WdfIoQueueCreate(device, &queue, WDF_NO_OBJECT_ATTRIBUTES, WDF_NO_HANDLE);
 }
 
 _Use_decl_annotations_
