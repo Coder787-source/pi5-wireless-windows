@@ -2,9 +2,9 @@
 // A Media Foundation video decoder for H.265 that runs on the Pi 5's HEVC hardware, so that
 // Windows' own video pipeline can use it. 8-bit Main profile up to 1920x1080; anything else
 // is refused when the types are negotiated, so that another decoder is chosen instead.
-#include <initguid.h>
 #include <windows.h>
 #include <winioctl.h>
+#include <initguid.h>
 #include <mfapi.h>
 #include <mfidl.h>
 #include <mftransform.h>

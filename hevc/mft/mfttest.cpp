@@ -2,8 +2,8 @@
 // pi5hevcmfttest [--windows] clip.mp4 clip.framemd5
 // Decodes through pi5hevcmft.dll (next to this program), or with --windows through whatever
 // Windows itself picks, and compares every picture with software decode.
-#include <initguid.h>
 #include <windows.h>
+#include <initguid.h>
 #include <mfapi.h>
 #include <mfidl.h>
 #include <mfreadwrite.h>
