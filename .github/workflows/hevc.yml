@@ -1,0 +1,78 @@
+# First stage of the HEVC decoder port: the bring-up driver, and the mailbox driver that
+# now lets it switch the decoder's clock. Signing keys exist only on the runner.
+name: Build Pi 5 HEVC decoder
+on:
+  workflow_dispatch:
+  push:
+    branches: [wifi-fix]
+    paths: ["hevc/**", "gfx/rasputwin/pi5-mailbox-property.patch", ".github/workflows/hevc.yml"]
+permissions:
+  contents: read
+env:
+  RASPUTWIN_COMMIT: 35d402dd4d057fca83eb584d2de7b890f2a1f002652c16a69fcf2f87f31407b8
+  DRIVERS_COMMIT: bbafe94
+jobs:
+  mailbox:
+    runs-on: windows-2022
+    defaults: { run: { shell: powershell } }
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build the mailbox driver
+        run: |
+          git clone -q -c core.autocrlf=false https://github.com/damian5466/rpi5-windows-drivers.git upstream
+          if ($LASTEXITCODE) { throw 'clone failed' }
+          git -C upstream checkout -q $env:DRIVERS_COMMIT
+          if ($LASTEXITCODE) { throw 'checkout failed' }
+          git -C upstream apply --verbose --ignore-whitespace "$env:GITHUB_WORKSPACE\gfx\rasputwin\pi5-mailbox-property.patch"
+          if ($LASTEXITCODE) { throw 'patch failed' }
+          $cert = New-SelfSignedCertificate -Type CodeSigningCert -Subject 'CN=Pi 5 mailbox test build' `
+            -CertStoreLocation Cert:\CurrentUser\My -HashAlgorithm SHA256 -NotAfter (Get-Date).AddYears(5)
+          .\upstream\build.ps1 -Driver pi5-mailbox -Output "$env:GITHUB_WORKSPACE\out" -CertificateThumbprint $cert.Thumbprint
+          Export-Certificate -Cert $cert -FilePath .\out\pi5-mailbox-test.cer | Out-Null
+          Remove-Item "Cert:\CurrentUser\My\$($cert.Thumbprint)" -DeleteKey
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pi5-mailbox
+          if-no-files-found: error
+          path: |
+            out
+            !out/.work
+  hevc:
+    runs-on: windows-11-arm
+    timeout-minutes: 20
+    defaults: { run: { shell: pwsh } }
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build the decoder driver
+        run: |
+          git clone -q -c core.autocrlf=false https://github.com/jay0lee/rasputwin.git rw
+          if ($LASTEXITCODE) { throw 'clone failed' }
+          git -C rw checkout -q $env:RASPUTWIN_COMMIT
+          if ($LASTEXITCODE) { throw 'checkout failed' }
+          . .\rw\tools\windows\Resolve-BuildToolchain.ps1
+          $t = Resolve-RasPutWinToolchain -RequireWdk -RequireSpectre
+          New-Item obj, out -ItemType Directory -Force | Out-Null
+          & $t.ClExe /nologo /c /W4 /WX /wd4201 /wd4214 /wd4324 /Qspectre /O2 /Oi /Gy /GF /Gs4096 /kernel /Zl `
+            /D_ARM64_ /DARM64 /D_WIN64 /D_UNICODE /DUNICODE /DKMDF_VERSION_MAJOR=1 /DKMDF_VERSION_MINOR=33 /DNTDDI_VERSION=0x0A000010 `
+            /external:anglebrackets /external:W0 "/external:I$($t.MsvcRoot)\include" "/external:I$($t.KitInc)\km" `
+            "/external:I$($t.KitInc)\shared" "/external:I$($t.KitInc)\ucrt" "/external:I$($t.KitInc)\km\crt" "/external:I$($t.WdfInc)" `
+            /Foobj\pi5hevc.obj hevc\pi5hevc.c
+          if ($LASTEXITCODE) { throw 'did not compile' }
+          & $t.LinkExe /NOLOGO /DRIVER /NODEFAULTLIB /SUBSYSTEM:NATIVE,10.00 /MACHINE:ARM64 /ENTRY:FxDriverEntry `
+            "/LIBPATH:$($t.KitLib)\km\arm64" "/LIBPATH:$($t.WdfLib)" "/LIBPATH:$($t.MsvcRoot)\lib\spectre\arm64" "/LIBPATH:$($t.MsvcRoot)\lib\arm64" `
+            ntoskrnl.lib hal.lib wdfldr.lib wdfdriverentry.lib BufferOverflowFastFailK.lib libcntpr.lib /OUT:out\pi5hevc.sys obj\pi5hevc.obj
+          if ($LASTEXITCODE) { throw 'did not link' }
+          Copy-Item hevc\pi5hevc.inf, hevc\LICENSE out
+          $cert = New-SelfSignedCertificate -Type CodeSigningCert -Subject 'CN=Pi 5 HEVC test build' `
+            -CertStoreLocation Cert:\CurrentUser\My -HashAlgorithm SHA256 -NotAfter (Get-Date).AddYears(5)
+          & $t.SignTool sign /q /s My /sha1 $cert.Thumbprint /fd SHA256 out\pi5hevc.sys
+          if ($LASTEXITCODE) { throw 'signing failed' }
+          Invoke-Inf2Cat -Inf2CatExe $t.Inf2Cat -DriverDir "$PWD\out"
+          & $t.SignTool sign /q /s My /sha1 $cert.Thumbprint /fd SHA256 out\pi5hevc.cat
+          if ($LASTEXITCODE) { throw 'catalog signing failed' }
+          Export-Certificate -Cert $cert -FilePath out\pi5-hevc-test.cer | Out-Null
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pi5-hevc
+          if-no-files-found: error
+          path: out
