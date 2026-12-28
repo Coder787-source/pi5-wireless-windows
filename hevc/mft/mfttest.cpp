@@ -239,6 +239,7 @@ int main(int argc, char **argv)
         decoder->Release();
     }
     QueryPerformanceCounter(&end);
+    printf("Pi 5 decoder loaded: %s\n", GetModuleHandleW(L"pi5hevcmft.dll") ? "yes" : "no");
     reader->Release();
 
     const double seconds = (double)(end.QuadPart - start.QuadPart) / (double)frequency.QuadPart;
