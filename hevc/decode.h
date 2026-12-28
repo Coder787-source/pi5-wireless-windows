@@ -2,7 +2,7 @@
 #ifndef PI5HEVC_DECODE_H
 #define PI5HEVC_DECODE_H
 
-typedef struct BUF { PUCHAR Va; ULONG64 Pa; SIZE_T Size; } BUF;
+typedef struct BUF { PUCHAR Va; ULONG64 Pa; SIZE_T Size; MEMORY_CACHING_TYPE Cache; } BUF;
 typedef struct SLOT { BUF Luma, Chroma, Mv; BOOLEAN Valid, HasMv; } SLOT;
 
 /* One per device: the hardware and the scratch memory only one picture uses at a time. */

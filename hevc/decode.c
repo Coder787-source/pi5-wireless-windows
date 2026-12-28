@@ -53,16 +53,31 @@
 #define TIMEOUT_US 1000000
 #define LARGER(a, b) ((SIZE_T)(a) > (SIZE_T)(b) ? (SIZE_T)(a) : (SIZE_T)(b))
 
-static NTSTATUS Allocate(BUF *buffer, SIZE_T size)
+/*
+ * The decoder is not cache coherent. Pictures are read by the CPU, so they are mapped cached
+ * (reading uncached memory is far too slow for video), and the lines are dropped by hand: once
+ * after the first clearing, and again before every read. The CPU never writes them otherwise.
+ */
+static VOID DropLines(const VOID *address, SIZE_T size)
+{
+    ULONG_PTR p = (ULONG_PTR)address & ~(ULONG_PTR)63, end = (ULONG_PTR)address + size;
+    __dsb(_ARM64_BARRIER_SY);
+    for (; p < end; p += 64) __sys(ARM64_SYSINSTR(1, 3, 7, 14, 1), p); /* DC CIVAC */
+    __dsb(_ARM64_BARRIER_SY);
+}
+
+static NTSTATUS Allocate(BUF *buffer, SIZE_T size, MEMORY_CACHING_TYPE cache)
 {
     PHYSICAL_ADDRESS low, high, boundary;
     low.QuadPart = 0;
     high.QuadPart = 0xFFFFFFFFFLL; /* 36 bits */
     boundary.QuadPart = 0;
     size = ROUND_TO_PAGES(size);
-    buffer->Va = MmAllocateContiguousMemorySpecifyCache(size, low, high, boundary, MmWriteCombined);
+    buffer->Va = MmAllocateContiguousMemorySpecifyCache(size, low, high, boundary, cache);
     if (buffer->Va == NULL) return STATUS_INSUFFICIENT_RESOURCES;
     RtlZeroMemory(buffer->Va, size);
+    if (cache == MmCached) DropLines(buffer->Va, size);
+    buffer->Cache = cache;
     buffer->Pa = (ULONG64)MmGetPhysicalAddress(buffer->Va).QuadPart;
     buffer->Size = size;
     return STATUS_SUCCESS;
@@ -70,7 +85,7 @@ static NTSTATUS Allocate(BUF *buffer, SIZE_T size)
 
 static VOID Release(BUF *buffer)
 {
-    if (buffer->Va != NULL) MmFreeContiguousMemorySpecifyCache(buffer->Va, buffer->Size, MmWriteCombined);
+    if (buffer->Va != NULL) MmFreeContiguousMemorySpecifyCache(buffer->Va, buffer->Size, buffer->Cache);
     RtlZeroMemory(buffer, sizeof(*buffer));
 }
 
@@ -117,19 +132,19 @@ NTSTATUS DecodeSession(DECODER *d, SESSION *session, const PI5HEVC_SESSION_IN *i
         InterlockedDecrement(&d->Sessions);
         return STATUS_INSUFFICIENT_RESOURCES;
     }
-    if (d->Command.Va == NULL) status = Allocate(&d->Command, PI5HEVC_MAX_COMMANDS * sizeof(ULONG64));
-    if (NT_SUCCESS(status) && d->Bits.Va == NULL) status = Allocate(&d->Bits, BITS_ALLOC);
+    if (d->Command.Va == NULL) status = Allocate(&d->Command, PI5HEVC_MAX_COMMANDS * sizeof(ULONG64), MmWriteCombined);
+    if (NT_SUCCESS(status) && d->Bits.Va == NULL) status = Allocate(&d->Bits, BITS_ALLOC, MmWriteCombined);
     if (NT_SUCCESS(status) && d->Pu.Va == NULL)
-        status = Allocate(&d->Pu, (SIZE_T)PI5HEVC_MAX_WIDTH * PI5HEVC_MAX_HEIGHT);
+        status = Allocate(&d->Pu, (SIZE_T)PI5HEVC_MAX_WIDTH * PI5HEVC_MAX_HEIGHT, MmWriteCombined);
     if (NT_SUCCESS(status) && d->Coeff.Va == NULL)
-        status = Allocate(&d->Coeff, (SIZE_T)PI5HEVC_MAX_WIDTH * PI5HEVC_MAX_HEIGHT * 2);
+        status = Allocate(&d->Coeff, (SIZE_T)PI5HEVC_MAX_WIDTH * PI5HEVC_MAX_HEIGHT * 2, MmWriteCombined);
     luma = (SIZE_T)width * height;
     mv = (SIZE_T)width * (ALIGN_UP_BY(height, 64) >> 4);
     /* The hardware works in blocks of up to 64 rows: leave that much slack. */
     for (i = 0; i < PI5HEVC_SLOTS && NT_SUCCESS(status); ++i) {
-        status = Allocate(&session->Slot[i].Luma, luma + (SIZE_T)width * 64);
-        if (NT_SUCCESS(status)) status = Allocate(&session->Slot[i].Chroma, luma / 2 + (SIZE_T)width * 32);
-        if (NT_SUCCESS(status)) status = Allocate(&session->Slot[i].Mv, mv);
+        status = Allocate(&session->Slot[i].Luma, luma + (SIZE_T)width * 64, MmCached);
+        if (NT_SUCCESS(status)) status = Allocate(&session->Slot[i].Chroma, luma / 2 + (SIZE_T)width * 32, MmCached);
+        if (NT_SUCCESS(status)) status = Allocate(&session->Slot[i].Mv, mv, MmWriteCombined);
     }
     if (!NT_SUCCESS(status)) {
         SlotsFree(session);
@@ -208,7 +223,7 @@ static NTSTATUS Grow(BUF *buffer)
     SIZE_T size = buffer->Size * 2;
     if (size > (SIZE_T)WORK_LIMIT) return STATUS_INSUFFICIENT_RESOURCES;
     Release(buffer);
-    return Allocate(buffer, size);
+    return Allocate(buffer, size, MmWriteCombined);
 }
 
 /* Phase 1: entropy decode the bitstream into the two intermediate streams. */
@@ -356,6 +371,8 @@ NTSTATUS DecodeRead(DECODER *d, SESSION *session, ULONG slot, PUCHAR output, SIZ
     SIZE_T luma = (SIZE_T)session->Width * session->Height;
     if (!Readable(d, session, slot)) return STATUS_INVALID_DEVICE_STATE;
     if (length != luma + luma / 2) return STATUS_INVALID_BUFFER_SIZE;
+    DropLines(session->Slot[slot].Luma.Va, luma);
+    DropLines(session->Slot[slot].Chroma.Va, luma / 2);
     RtlCopyMemory(output, session->Slot[slot].Luma.Va, luma);
     RtlCopyMemory(output + luma, session->Slot[slot].Chroma.Va, luma / 2);
     return STATUS_SUCCESS;
@@ -386,6 +403,8 @@ NTSTATUS DecodeReadNv12(DECODER *d, SESSION *session, const PI5HEVC_NV12_IN *in,
         in->Stride < in->Width || in->Stride > 4 * PI5HEVC_MAX_WIDTH ||
         length < (SIZE_T)in->Stride * (in->Height + in->Height / 2))
         return STATUS_INVALID_PARAMETER;
+    DropLines(session->Slot[in->Slot].Luma.Va, (SIZE_T)session->Width * session->Height);
+    DropLines(session->Slot[in->Slot].Chroma.Va, (SIZE_T)session->Width * session->Height / 2);
     Linear(output, in->Stride, session->Slot[in->Slot].Luma.Va, session->Height,
            in->Left, in->Top, in->Width, in->Height);
     Linear(output + (SIZE_T)in->Stride * in->Height, in->Stride, session->Slot[in->Slot].Chroma.Va,
