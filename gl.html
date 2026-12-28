@@ -1,0 +1,20 @@
+<!doctype html><title>t</title><pre id=o>started</pre><canvas id=c width=1024 height=1024></canvas><script>
+const o=document.getElementById('o'),L=[];const say=t=>{L.push(t);console.log(t);o.textContent=L.join('\n')};
+try{
+ const g=document.getElementById('c').getContext('webgl2',{antialias:false})||document.getElementById('c').getContext('webgl',{antialias:false});
+ if(!g) say('RESULT no webgl'); else {
+  const e=g.getExtension('WEBGL_debug_renderer_info');
+  say('RESULT renderer '+(e?g.getParameter(e.UNMASKED_RENDERER_WEBGL):g.getParameter(g.RENDERER))+' | '+g.getParameter(g.VERSION));
+  const sh=(t,s)=>{const x=g.createShader(t);g.shaderSource(x,s);g.compileShader(x);if(!g.getShaderParameter(x,g.COMPILE_STATUS))say('RESULT shader '+g.getShaderInfoLog(x));return x};
+  const prog=f=>{const p=g.createProgram();g.attachShader(p,sh(g.VERTEX_SHADER,'attribute vec2 p;varying vec2 v;void main(){v=p*.5+.5;gl_Position=vec4(p,0.,1.);}'));g.attachShader(p,sh(g.FRAGMENT_SHADER,'precision highp float;varying vec2 v;uniform float t;'+f));g.bindAttribLocation(p,0,'p');g.linkProgram(p);if(!g.getProgramParameter(p,g.LINK_STATUS))say('RESULT link '+g.getProgramInfoLog(p));return p};
+  const b=g.createBuffer();g.bindBuffer(g.ARRAY_BUFFER,b);g.bufferData(g.ARRAY_BUFFER,new Float32Array([-1,-1,3,-1,-1,3]),g.STATIC_DRAW);g.enableVertexAttribArray(0);g.vertexAttribPointer(0,2,g.FLOAT,false,0,0);
+  const px=new Uint8Array(4),read=(x,y)=>{g.readPixels(x,y,1,1,g.RGBA,g.UNSIGNED_BYTE,px);return [...px]};
+  let p=prog('void main(){gl_FragColor=vec4(v,0.25,1.);}');g.useProgram(p);g.drawArrays(g.TRIANGLES,0,3);
+  say('RESULT pixels '+read(0,0)+' / '+read(1023,1023)+' / '+read(512,512)+' error '+g.getError());
+  const bench=(name,f,n)=>{const q=prog(f);g.useProgram(q);const u=g.getUniformLocation(q,'t');g.uniform1f(u,0);g.drawArrays(g.TRIANGLES,0,3);read(5,5);const s=performance.now();for(let i=0;i<n;i++){g.uniform1f(u,i*.01);g.drawArrays(g.TRIANGLES,0,3);if(i%10==9)read(5,5)}read(5,5);const ms=(performance.now()-s)/n;say('RESULT '+name+' '+ms.toFixed(2)+' ms/frame '+(1000/ms).toFixed(0)+' fps')};
+  bench('simple','void main(){gl_FragColor=vec4(fract(v+t),0.5,1.);}',60);
+  bench('heavy','void main(){vec2 z=v*2.-1.+t*.01,c=z;float k=0.;for(int i=0;i<48;i++){z=vec2(z.x*z.x-z.y*z.y,2.*z.x*z.y)+c*.7;z=clamp(z,-4.,4.);k+=dot(z,z);}gl_FragColor=vec4(fract(k*.1),fract(k*.01),.5,1.);}',20);
+ }
+}catch(x){say('RESULT exception '+x)}
+say('RESULT finished');
+</script>
