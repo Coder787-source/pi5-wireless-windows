@@ -320,10 +320,43 @@ index 4697c86..69a67ba 100644
  #else
  #define LOG_ENTRYPOINT() (void)0
 diff --git a/src/gallium/frontends/d3d10umd/Device.cpp b/src/gallium/frontends/d3d10umd/Device.cpp
-index c4014ce..89d4cd9 100644
+index c4014ce..8bd4b68 100644
 --- a/src/gallium/frontends/d3d10umd/Device.cpp
 +++ b/src/gallium/frontends/d3d10umd/Device.cpp
-@@ -930,6 +930,8 @@ CreateDevice(D3D10DDI_HADAPTER hAdapter,                 // IN
+@@ -912,6 +912,32 @@ CalcPrivateDeviceSize(D3D10DDI_HADAPTER hAdapter,                          // IN
+    return sizeof(Device);
+ }
+ 
++#ifdef PI5_V3D
++static void
++Pi5DestroyContext(Device *pDevice)
++{
++   if (!pDevice->pi5_context)
++      return;
++   D3DDDICB_DESTROYCONTEXT destroy = {};
++   destroy.hContext = pDevice->pi5_context;
++   pDevice->device.KTCallbacks.pfnDestroyContextCb(pDevice->device.hRTDevice, &destroy);
++   pDevice->pi5_context = NULL;
++}
++#endif
++
++#ifdef PI5_V3D
++/* Diagnosis switches: 1 = no kernel context, 2 = only basic format flags,
++ * 4 = no multisampling. */
++static unsigned
++Pi5TestFlags()
++{
++   char value[4];
++   DWORD n = GetEnvironmentVariableA("PI5_MESA_TEST", value, sizeof value);
++   return n == 1 && value[0] >= '0' && value[0] <= '7' ? value[0] - '0' : 0;
++}
++#endif
++
++
+ /*
+  * ----------------------------------------------------------------------
+  *
+@@ -930,6 +956,8 @@ CreateDevice(D3D10DDI_HADAPTER hAdapter,                 // IN
     LOG_ENTRYPOINT();
  
  
@@ -332,11 +365,146 @@ index c4014ce..89d4cd9 100644
     switch (pCreateData->Interface) {
     case D3D10_0_DDI_INTERFACE_VERSION:
     case D3D10_0_x_DDI_INTERFACE_VERSION:
+@@ -978,6 +1006,21 @@ CreateDevice(D3D10DDI_HADAPTER hAdapter,                 // IN
+    if (FAILED(residency_hr))
+       return residency_hr;
+ 
++#ifdef PI5_V3D
++   /* Mesa submits through its own escape, but the runtime expects a hardware
++    * device to own a kernel context. */
++   if (!(Pi5TestFlags() & 1)) {
++      D3DDDICB_CREATECONTEXT context = {};
++      context.EngineAffinity = 1;
++      HRESULT context_hr = pDevice->device.KTCallbacks.pfnCreateContextCb(
++         pDevice->device.hRTDevice, &context);
++      DebugPrintf("CreateContext 0x%08x\n", (unsigned)context_hr);
++      if (FAILED(context_hr))
++         return context_hr;
++      pDevice->pi5_context = context.hContext;
++   }
++#endif
++
+    pDevice->hRTCoreLayer = pCreateData->hRTCoreLayer;
+    pDevice->UMCallbacks = *pCreateData->pUMCallbacks;
+ 
+@@ -990,6 +1033,9 @@ CreateDevice(D3D10DDI_HADAPTER hAdapter,                 // IN
+       yttrium_gdi_user_logf("d3d10umd: CreateDevice failed to create pipe screen hAdapter=%p hDevice=%p\n",
+                             hAdapter.pDrvPrivate,
+                             pCreateData->hDrvDevice.pDrvPrivate);
++#ifdef PI5_V3D
++      Pi5DestroyContext(pDevice);
++#endif
+       pDevice->device.base.destroy(&pDevice->device.base);
+       mtx_destroy(&pDevice->CreateResourceMtx);
+       return E_FAIL;
+@@ -1003,6 +1049,9 @@ CreateDevice(D3D10DDI_HADAPTER hAdapter,                 // IN
+                             pCreateData->hDrvDevice.pDrvPrivate,
+                             screen);
+       screen->destroy(screen);
++#ifdef PI5_V3D
++      Pi5DestroyContext(pDevice);
++#endif
+       pDevice->device.base.destroy(&pDevice->device.base);
+       mtx_destroy(&pDevice->CreateResourceMtx);
+       return E_FAIL;
+@@ -1018,6 +1067,9 @@ CreateDevice(D3D10DDI_HADAPTER hAdapter,                 // IN
+                             pipe);
+       pipe->destroy(pipe);
+       screen->destroy(screen);
++#ifdef PI5_V3D
++      Pi5DestroyContext(pDevice);
++#endif
+       pDevice->device.base.destroy(&pDevice->device.base);
+       mtx_destroy(&pDevice->CreateResourceMtx);
+       return E_FAIL;
+@@ -1051,6 +1103,9 @@ CreateDevice(D3D10DDI_HADAPTER hAdapter,                 // IN
+       cso_destroy_context(cso);
+       pipe->destroy(pipe);
+       screen->destroy(screen);
++#ifdef PI5_V3D
++      Pi5DestroyContext(pDevice);
++#endif
+       pDevice->device.base.destroy(&pDevice->device.base);
+       mtx_destroy(&pDevice->CreateResourceMtx);
+       return E_FAIL;
+@@ -1472,6 +1527,9 @@ DestroyDevice(D3D10DDI_HDEVICE hDevice)   // IN
+                  pDevice, NULL, 0, 0, 0,
+                  (uint64_t)(uintptr_t)pDevice->screen);
+    pDevice->screen->destroy(pDevice->screen);
++#ifdef PI5_V3D
++   Pi5DestroyContext(pDevice);
++#endif
+    pDevice->device.base.destroy(&pDevice->device.base);
+    ResourceEvent(RESOURCE_EVENT_DEVICE_DESTROY_END,
+                  (uint64_t)(uintptr_t)hDevice.pDrvPrivate,
+@@ -1870,8 +1928,8 @@ is_logic_op_format_supported(DXGI_FORMAT format)
+ }
+ #endif
+ 
+-void APIENTRY
+-CheckFormatSupport(D3D10DDI_HDEVICE hDevice, // IN
++static void
++CheckFormatSupportImpl(D3D10DDI_HDEVICE hDevice, // IN
+                    DXGI_FORMAT Format,       // IN
+                    __out UINT *pFormatCaps)  // OUT
+ {
+@@ -1973,6 +2031,24 @@ CheckFormatSupport(D3D10DDI_HDEVICE hDevice, // IN
+    }
+ }
+ 
++void APIENTRY
++CheckFormatSupport(D3D10DDI_HDEVICE hDevice, // IN
++                   DXGI_FORMAT Format,       // IN
++                   __out UINT *pFormatCaps)  // OUT
++{
++   CheckFormatSupportImpl(hDevice, Format, pFormatCaps);
++#ifdef PI5_V3D
++   if (Pi5TestFlags() & 2)
++      *pFormatCaps &= D3D10_DDI_FORMAT_SUPPORT_SHADER_SAMPLE |
++                      D3D10_DDI_FORMAT_SUPPORT_RENDERTARGET |
++                      D3D10_DDI_FORMAT_SUPPORT_BLENDABLE;
++   if (Pi5TestFlags() & 4)
++      *pFormatCaps &= ~(D3D10_DDI_FORMAT_SUPPORT_MULTISAMPLE_RENDERTARGET |
++                        D3D10_DDI_FORMAT_SUPPORT_MULTISAMPLE_LOAD);
++#endif
++   DebugPrintf("format %u: 0x%x\n", (unsigned)Format, *pFormatCaps);
++}
++
+ 
+ /*
+  * ----------------------------------------------------------------------
+@@ -1993,6 +2069,16 @@ CheckMultisampleQualityLevels(D3D10DDI_HDEVICE hDevice,        // IN
+                               __out UINT *pNumQualityLevels)   // OUT
+ {
+    *pNumQualityLevels = 0;
++#ifdef PI5_V3D
++   DebugPrintf("multisample format %u count %u\n", (unsigned)Format, SampleCount);
++   if (Pi5TestFlags() & 4) {
++      UINT caps;
++      CheckFormatSupportImpl(hDevice, Format, &caps);
++      *pNumQualityLevels =
++         SampleCount == 1 && (caps & D3D10_DDI_FORMAT_SUPPORT_RENDERTARGET) ? 1 : 0;
++      return;
++   }
++#endif
+ 
+    if (!IsYttriumMsaaFormat(Format) ||
+        IsYttriumMsaaDepthStencilLoadOnlyFormat(Format) ||
 diff --git a/src/gallium/frontends/d3d10umd/State.h b/src/gallium/frontends/d3d10umd/State.h
-index f64ce99..c0a4e7a 100644
+index f64ce99..a44ddf0 100644
 --- a/src/gallium/frontends/d3d10umd/State.h
 +++ b/src/gallium/frontends/d3d10umd/State.h
-@@ -238,6 +238,7 @@ SetErrorAt(D3D10DDI_HDEVICE hDevice, HRESULT hr,
+@@ -112,6 +112,9 @@ struct UnorderedAccessView;
+ 
+ struct Device
+ {
++#ifdef PI5_V3D
++   HANDLE pi5_context;
++#endif
+    struct pipe_screen *screen;
+    struct pipe_context *pipe;
+ 
+@@ -238,6 +241,7 @@ SetErrorAt(D3D10DDI_HDEVICE hDevice, HRESULT hr,
            hr == D3DDDIERR_DEVICEREMOVED) {
           gdikmt_device_record_runtime_reset(&pDevice->device.base);
        }

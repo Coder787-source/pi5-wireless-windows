@@ -25,12 +25,10 @@ static int print_out(const char *format, ...)
 
 static int fail(const char *what, HRESULT hr) { printf("FAIL: %s 0x%08lx\n", what, (unsigned long)hr); fflush(stdout); return 1; }
 
-static LONG WINAPI crashed(EXCEPTION_POINTERS *e)
+static bool made;
+
+static void walk(CONTEXT c)
 {
-    CONTEXT c = *e->ContextRecord;
-    printf("CRASH code %08lx access %llu at %llx\n", e->ExceptionRecord->ExceptionCode,
-           (unsigned long long)e->ExceptionRecord->ExceptionInformation[0],
-           (unsigned long long)e->ExceptionRecord->ExceptionInformation[1]);
     for (int i = 0; i < 32 && c.Pc; ++i) {
         HMODULE m = NULL; char name[MAX_PATH] = "?";
         GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
@@ -44,6 +42,14 @@ static LONG WINAPI crashed(EXCEPTION_POINTERS *e)
         void *handler; DWORD64 frame;
         RtlVirtualUnwind(0, base, c.Pc, f, &c, &handler, &frame, NULL);
     }
+}
+
+static LONG WINAPI crashed(EXCEPTION_POINTERS *e)
+{
+    printf("CRASH code %08lx access %llu at %llx\n", e->ExceptionRecord->ExceptionCode,
+           (unsigned long long)e->ExceptionRecord->ExceptionInformation[0],
+           (unsigned long long)e->ExceptionRecord->ExceptionInformation[1]);
+    walk(*e->ContextRecord);
     fflush(stdout);
     ExitProcess(3);
 }
@@ -52,7 +58,10 @@ static LONG WINAPI crashed(EXCEPTION_POINTERS *e)
 static LONG CALLBACK debug_text(EXCEPTION_POINTERS *e)
 {
     if (e->ExceptionRecord->ExceptionCode == 0x40010006 && e->ExceptionRecord->NumberParameters >= 2) {
-        printf("  debug: %s", (const char *)e->ExceptionRecord->ExceptionInformation[1]);
+        const char *text = (const char *)e->ExceptionRecord->ExceptionInformation[1];
+        printf("  debug: %s", text);
+        /* Which check in Windows made it give the device up? */
+        if (!made && !strcmp(text, "DestroyDevice\n")) walk(*e->ContextRecord);
         fflush(stdout);
         return EXCEPTION_CONTINUE_EXECUTION;
     }
@@ -75,6 +84,7 @@ int main(int argc, char **argv)
     bool base = argc > 1 && !strcmp(argv[1], "base");
     if (!base) SetEnvironmentVariableA("PI5_MESA", "1");
     if (!base && argc > 1) SetEnvironmentVariableA("PI5_MESA_DDI", argv[1]); /* 10.0 to 11.2 */
+    if (!base && argc > 2) SetEnvironmentVariableA("PI5_MESA_TEST", argv[2]);
     IDXGIFactory1 *factory = NULL; IDXGIAdapter1 *adapter = NULL, *each;
     HRESULT hr = CreateDXGIFactory1(__uuidof(IDXGIFactory1), (void **)&factory);
     if (FAILED(hr)) return fail("CreateDXGIFactory1", hr);
@@ -91,6 +101,7 @@ int main(int argc, char **argv)
                            D3D11_SDK_VERSION, &dev, &got, &ctx);
     printf("mesa driver loaded: %s\n", GetModuleHandleA("pi5_d3d10.dll") ? "yes" : "no");
     if (FAILED(hr)) return fail("D3D11CreateDevice", hr);
+    made = true;
     printf("device: created, feature level %x\n", (unsigned)got); fflush(stdout);
 
     HMODULE compiler = LoadLibraryA("d3dcompiler_47.dll");
