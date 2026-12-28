@@ -320,6 +320,7 @@ NTSTATUS EvtDeviceAdd(WDFDRIVER driver, PWDFDEVICE_INIT init)
     attributes.ExecutionLevel = WdfExecutionLevelPassive;
     status = WdfDeviceCreate(&init, &attributes, &device);
     if (!NT_SUCCESS(status)) return status;
+    DecoderOf(device)->DeviceObject = WdfDeviceWdmGetDeviceObject(device);
     status = WdfDeviceCreateSymbolicLink(device, &link);
     if (!NT_SUCCESS(status)) return status;
     /* One request at a time: there is one decoder. */

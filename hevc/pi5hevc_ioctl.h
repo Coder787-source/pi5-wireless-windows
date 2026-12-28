@@ -6,8 +6,8 @@
 #define PI5HEVC_USER_PATH "\\\\.\\Pi5Hevc"
 #define PI5HEVC_SLOTS 17
 #define PI5HEVC_SESSIONS 4 /* open handles with buffers, system wide */
-#define PI5HEVC_MAX_WIDTH 1920
-#define PI5HEVC_MAX_HEIGHT 1088
+#define PI5HEVC_MAX_WIDTH 4096
+#define PI5HEVC_MAX_HEIGHT 2304
 #define PI5HEVC_MAX_COMMANDS 0x40000
 #define PI5HEVC_MAX_BITSTREAM (8 * 1024 * 1024)
 
@@ -27,6 +27,7 @@ typedef struct PI5HEVC_NV12_IN {
  * 128 wide; chroma (interleaved Cb, Cr) is half that, in columns of height/2 rows. */
 typedef struct PI5HEVC_SESSION_IN {
     unsigned int Width, Height;
+    unsigned int Slots; /* how many pictures to make room for, 1..PI5HEVC_SLOTS */
 } PI5HEVC_SESSION_IN;
 
 /* Followed by CommandCount 64-bit commands (register | value << 32), then the bitstream. */

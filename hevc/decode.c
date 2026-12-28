@@ -49,7 +49,8 @@
 #define IRQ_KEEP (~((0xffu << 12) | (1u << 11)))
 
 #define BITS_ALLOC (2 * (SIZE_T)PI5HEVC_MAX_BITSTREAM)
-#define WORK_LIMIT (32 * 1024 * 1024)
+#define WORK_LIMIT (64 * 1024 * 1024)
+#define STRIPES 4 /* pictures are handed back by all four cores */
 #define TIMEOUT_US 1000000
 #define LARGER(a, b) ((SIZE_T)(a) > (SIZE_T)(b) ? (SIZE_T)(a) : (SIZE_T)(b))
 
@@ -126,7 +127,8 @@ NTSTATUS DecodeSession(DECODER *d, SESSION *session, const PI5HEVC_SESSION_IN *i
 
     if (d->Wedged) return STATUS_DEVICE_NOT_READY;
     if (width < 128 || width > PI5HEVC_MAX_WIDTH || (width & 127) ||
-        height < 64 || height > PI5HEVC_MAX_HEIGHT || (height & 7)) return STATUS_INVALID_PARAMETER;
+        height < 64 || height > PI5HEVC_MAX_HEIGHT || (height & 7) ||
+        in->Slots == 0 || in->Slots > PI5HEVC_SLOTS) return STATUS_INVALID_PARAMETER;
     DecodeSessionFree(d, session);
     if (InterlockedIncrement(&d->Sessions) > PI5HEVC_SESSIONS) {
         InterlockedDecrement(&d->Sessions);
@@ -141,7 +143,7 @@ NTSTATUS DecodeSession(DECODER *d, SESSION *session, const PI5HEVC_SESSION_IN *i
     luma = (SIZE_T)width * height;
     mv = (SIZE_T)width * (ALIGN_UP_BY(height, 64) >> 4);
     /* The hardware works in blocks of up to 64 rows: leave that much slack. */
-    for (i = 0; i < PI5HEVC_SLOTS && NT_SUCCESS(status); ++i) {
+    for (i = 0; i < in->Slots && NT_SUCCESS(status); ++i) {
         status = Allocate(&session->Slot[i].Luma, luma + (SIZE_T)width * 64, MmCached);
         if (NT_SUCCESS(status)) status = Allocate(&session->Slot[i].Chroma, luma / 2 + (SIZE_T)width * 32, MmCached);
         if (NT_SUCCESS(status)) status = Allocate(&session->Slot[i].Mv, mv, MmWriteCombined);
@@ -153,6 +155,7 @@ NTSTATUS DecodeSession(DECODER *d, SESSION *session, const PI5HEVC_SESSION_IN *i
     }
     session->Width = width;
     session->Height = height;
+    session->Slots = in->Slots;
     return STATUS_SUCCESS;
 }
 
@@ -344,10 +347,10 @@ NTSTATUS DecodeFrame(DECODER *d, SESSION *session, const VOID *input, SIZE_T len
     width = header.FrameSize & 0xFFFF;
     height = header.FrameSize >> 16;
     if (width == 0 || width > session->Width || height == 0 || height > session->Height ||
-        header.DstSlot >= PI5HEVC_SLOTS || (header.ColSlot != 0xFFFFFFFF && header.ColSlot >= PI5HEVC_SLOTS))
+        header.DstSlot >= session->Slots || (header.ColSlot != 0xFFFFFFFF && header.ColSlot >= session->Slots))
         return STATUS_INVALID_PARAMETER;
     for (i = 0; i < 16; ++i)
-        if (header.RefSlot[i] >= PI5HEVC_SLOTS) return STATUS_INVALID_PARAMETER;
+        if (header.RefSlot[i] >= session->Slots) return STATUS_INVALID_PARAMETER;
 
     commands = (const ULONG64 *)((const UCHAR *)input + sizeof(header));
     status = LoadCommands(d, &header, commands);
@@ -363,7 +366,7 @@ NTSTATUS DecodeFrame(DECODER *d, SESSION *session, const VOID *input, SIZE_T len
 
 static BOOLEAN Readable(const DECODER *d, const SESSION *session, ULONG slot)
 {
-    return !d->Wedged && session->Width != 0 && slot < PI5HEVC_SLOTS && session->Slot[slot].Valid;
+    return !d->Wedged && session->Width != 0 && slot < session->Slots && session->Slot[slot].Valid;
 }
 
 NTSTATUS DecodeRead(DECODER *d, SESSION *session, ULONG slot, PUCHAR output, SIZE_T length)
@@ -378,24 +381,61 @@ NTSTATUS DecodeRead(DECODER *d, SESSION *session, ULONG slot, PUCHAR output, SIZ
     return STATUS_SUCCESS;
 }
 
-/* rows of a plane kept in columns 128 bytes wide, columnRows rows each, to ordinary rows. */
+/*
+ * Rows of a plane kept in columns 128 bytes wide, columnRows rows each, to ordinary rows.
+ * It goes down one column at a time, which reads memory in order.
+ */
 static VOID Linear(PUCHAR out, SIZE_T stride, const UCHAR *in, SIZE_T columnRows,
                    ULONG left, ULONG top, ULONG width, ULONG rows)
 {
     ULONG x, y, run;
-    for (y = 0; y < rows; ++y) {
-        for (x = 0; x < width; x += run) {
-            ULONG from = left + x;
-            run = 128 - (from & 127);
-            if (run > width - x) run = width - x;
-            RtlCopyMemory(out + (SIZE_T)y * stride + x,
-                          in + (SIZE_T)(from / 128) * columnRows * 128 + (SIZE_T)(top + y) * 128 + (from & 127), run);
-        }
+    for (x = 0; x < width; x += run) {
+        ULONG from = left + x;
+        const UCHAR *source = in + (SIZE_T)(from / 128) * columnRows * 128 + (SIZE_T)top * 128;
+        PUCHAR to = out + x;
+        run = 128 - (from & 127);
+        if (run > width - x) run = width - x;
+        DropLines(source, (SIZE_T)rows * 128);
+        source += from & 127;
+        for (y = 0; y < rows; ++y, source += 128, to += stride) RtlCopyMemory(to, source, run);
     }
+}
+
+/* A band of the picture, luma and chroma, so that several cores can copy at once. */
+typedef struct STRIPE {
+    KEVENT Done;
+    PIO_WORKITEM Item;
+    const SLOT *Slot;
+    SIZE_T ColumnRows;
+    PI5HEVC_NV12_IN In;
+    PUCHAR Output;
+    ULONG First, Rows; /* even */
+} STRIPE;
+
+static VOID CopyStripe(STRIPE *s)
+{
+    Linear(s->Output + (SIZE_T)s->First * s->In.Stride, s->In.Stride, s->Slot->Luma.Va, s->ColumnRows,
+           s->In.Left, s->In.Top + s->First, s->In.Width, s->Rows);
+    Linear(s->Output + (SIZE_T)(s->In.Height + s->First / 2) * s->In.Stride, s->In.Stride, s->Slot->Chroma.Va,
+           s->ColumnRows / 2, s->In.Left, (s->In.Top + s->First) / 2, s->In.Width, s->Rows / 2);
+}
+
+static IO_WORKITEM_ROUTINE StripeWork;
+
+_Use_decl_annotations_
+static VOID StripeWork(PDEVICE_OBJECT device, PVOID context)
+{
+    STRIPE *stripe = context;
+    UNREFERENCED_PARAMETER(device);
+    CopyStripe(stripe);
+    KeSetEvent(&stripe->Done, IO_NO_INCREMENT, FALSE);
 }
 
 NTSTATUS DecodeReadNv12(DECODER *d, SESSION *session, const PI5HEVC_NV12_IN *in, PUCHAR output, SIZE_T length)
 {
+    STRIPE stripe[STRIPES];
+    ULONG i, count = 0, step;
+
     if (!Readable(d, session, in->Slot)) return STATUS_INVALID_DEVICE_STATE;
     if ((in->Left | in->Top | in->Width | in->Height) & 1) return STATUS_INVALID_PARAMETER;
     if (in->Width == 0 || in->Width > session->Width || in->Left > session->Width - in->Width ||
@@ -403,11 +443,29 @@ NTSTATUS DecodeReadNv12(DECODER *d, SESSION *session, const PI5HEVC_NV12_IN *in,
         in->Stride < in->Width || in->Stride > 4 * PI5HEVC_MAX_WIDTH ||
         length < (SIZE_T)in->Stride * (in->Height + in->Height / 2))
         return STATUS_INVALID_PARAMETER;
-    DropLines(session->Slot[in->Slot].Luma.Va, (SIZE_T)session->Width * session->Height);
-    DropLines(session->Slot[in->Slot].Chroma.Va, (SIZE_T)session->Width * session->Height / 2);
-    Linear(output, in->Stride, session->Slot[in->Slot].Luma.Va, session->Height,
-           in->Left, in->Top, in->Width, in->Height);
-    Linear(output + (SIZE_T)in->Stride * in->Height, in->Stride, session->Slot[in->Slot].Chroma.Va,
-           session->Height / 2, in->Left, in->Top / 2, in->Width, in->Height / 2);
+
+    step = ((in->Height + 2 * STRIPES - 1) / (2 * STRIPES)) * 2;
+    for (i = 0; i < STRIPES && i * step < in->Height; ++i, ++count) {
+        STRIPE *s = &stripe[i];
+        s->Slot = &session->Slot[in->Slot];
+        s->ColumnRows = session->Height;
+        s->In = *in;
+        s->Output = output;
+        s->First = i * step;
+        s->Rows = in->Height - s->First < step ? in->Height - s->First : step;
+        s->Item = i ? IoAllocateWorkItem(d->DeviceObject) : NULL;
+        if (s->Item != NULL) {
+            KeInitializeEvent(&s->Done, NotificationEvent, FALSE);
+            IoQueueWorkItem(s->Item, StripeWork, DelayedWorkQueue, s);
+        }
+    }
+    /* The first band, and any that could not be handed out, on this thread. */
+    for (i = 0; i < count; ++i)
+        if (stripe[i].Item == NULL) CopyStripe(&stripe[i]);
+    for (i = 0; i < count; ++i)
+        if (stripe[i].Item != NULL) {
+            KeWaitForSingleObject(&stripe[i].Done, Executive, KernelMode, FALSE, NULL);
+            IoFreeWorkItem(stripe[i].Item);
+        }
     return STATUS_SUCCESS;
 }

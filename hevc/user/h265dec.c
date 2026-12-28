@@ -152,6 +152,8 @@ static int decode_picture(H265DEC *d)
     format.picture_height = sps->c.pic_height_in_luma_samples - sps->crop_top - sps->crop_bottom;
     format.left = sps->crop_left;
     format.top = sps->crop_top;
+    format.slots = sps->max_dec_pic_buffering + 2u;
+    if (format.slots > PI5HEVC_SLOTS) format.slots = PI5HEVC_SLOTS;
     if (format.width > PI5HEVC_MAX_WIDTH || format.height > PI5HEVC_MAX_HEIGHT || format.height < 64) return -1;
 
     /* Picture order count. */
@@ -216,9 +218,9 @@ static int decode_picture(H265DEC *d)
     /* Make room. */
     while (waiting(d) && (waiting(d) > d->max_reorder || late(d) || fullness(d) >= d->dpb_size))
         if (bump(d)) return -1;
-    for (dst = 0; dst < PI5HEVC_SLOTS; ++dst)
+    for (dst = 0; dst < d->format.slots; ++dst)
         if (!d->slot[dst].needed && !d->slot[dst].reference) break;
-    if (dst == PI5HEVC_SLOTS) return -1;
+    if (dst == d->format.slots) return -1;
     /* A reference that was never decoded (a broken stream) reads the current picture. */
     for (i = 0; i < 16; ++i)
         if (ref_slot[i] >= PI5HEVC_SLOTS)

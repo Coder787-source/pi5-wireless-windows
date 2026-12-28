@@ -41,6 +41,7 @@ static int OnFormat(void *context, const H265_FORMAT *f)
         DWORD returned;
         session.Width = f->width;
         session.Height = f->height;
+        session.Slots = f->slots;
         if (!DeviceIoControl(t->device, IOCTL_PI5HEVC_SESSION, &session, sizeof(session), NULL, 0, &returned, NULL)) {
             printf("session failed, error %lu\n", GetLastError());
             return -1;

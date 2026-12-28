@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0
 // A Media Foundation video decoder for H.265 that runs on the Pi 5's HEVC hardware, so that
-// Windows' own video pipeline can use it. 8-bit Main profile up to 1920x1080; anything else
+// Windows' own video pipeline can use it. 8-bit Main profile up to 4096x2304; anything else
 // is refused when the types are negotiated, so that another decoder is chosen instead.
 #include <windows.h>
 #include <winioctl.h>
@@ -149,7 +149,7 @@ public:
             FAILED(type->GetGUID(MF_MT_SUBTYPE, &subtype)) ||
             (subtype != MFVideoFormat_HEVC && subtype != MFVideoFormat_HEVC_ES))
             return MF_E_INVALIDMEDIATYPE;
-        if (FAILED(MFGetAttributeSize(type, MF_MT_FRAME_SIZE, &w, &h)) || !w || !h || w > 1920 || h > 1088 ||
+        if (FAILED(MFGetAttributeSize(type, MF_MT_FRAME_SIZE, &w, &h)) || !w || !h || w > PI5HEVC_MAX_WIDTH || h > PI5HEVC_MAX_HEIGHT ||
             (w & 1) || (h & 1))
             return MF_E_INVALIDMEDIATYPE;
         UINT8 *header = nullptr;
@@ -192,7 +192,7 @@ public:
         if (id) return MF_E_INVALIDSTREAMNUMBER;
         Lock hold(lock);
         if (!type) {
-            if (!(flags & MFT_SET_TYPE_TEST_ONLY)) ::Release(outputType);
+            if (!(flags & MFT_SET_TYPE_TEST_ONLY)) DropOutput();
             return S_OK;
         }
         if (!inputType) return MF_E_TRANSFORM_TYPE_NOT_SET;
@@ -203,8 +203,10 @@ public:
             FAILED(MFGetAttributeSize(type, MF_MT_FRAME_SIZE, &w, &h)) || w != width || h != height)
             return MF_E_INVALIDMEDIATYPE;
         if (flags & MFT_SET_TYPE_TEST_ONLY) return S_OK;
-        ::Release(outputType);
-        return MakeOutputType(&outputType);
+        DropOutput();
+        const HRESULT hr = MakeOutputType(&outputType);
+        if (SUCCEEDED(hr)) Recycle();
+        return hr;
     }
 
     STDMETHODIMP GetInputCurrentType(DWORD id, IMFMediaType **out) override { return Current(id, inputType, out); }
@@ -289,7 +291,7 @@ public:
             width = first->width;
             height = first->height;
             output->dwStatus = MFT_OUTPUT_DATA_BUFFER_FORMAT_CHANGE;
-            ::Release(outputType);
+            DropOutput();
             return MF_E_TRANSFORM_STREAM_CHANGE;
         }
         if (!outputType) return MF_E_TRANSFORM_TYPE_NOT_SET;
@@ -335,8 +337,10 @@ private:
             LARGE_INTEGER f;
             QueryPerformanceFrequency(&f);
             const double each = 1000.0 / (double)f.QuadPart / pictures;
-            printf("decoder, ms per picture: hardware %.2f, buffer %.2f, copy %.2f\n",
-                   spentDecode * each, spentBuffer * each, spentRead * each);
+            printf("decoder, ms per picture: hardware %.2f, buffer %.2f, copy %.2f; setup %.0f ms once\n",
+                   spentDecode * each, spentBuffer * each, spentRead * each,
+                   (double)spentSetup * 1000.0 / (double)f.QuadPart);
+            spentSetup = spentDecode = spentBuffer = spentRead = 0;
             pictures = 0;
         }
         DropFrames();
@@ -348,8 +352,20 @@ private:
         sequence = nullptr;
         sequenceBytes = 0;
         ::Release(inputType);
-        ::Release(outputType);
+        DropOutput();
         fed = false;
+    }
+
+    void DropOutput()
+    {
+        ::Release(allocator); /* samples still out keep their own reference */
+        ::Release(outputType);
+    }
+
+    void Recycle()
+    {
+        if (FAILED(MFCreateVideoSampleAllocatorEx(IID_PPV_ARGS(&allocator)))) return;
+        if (FAILED(allocator->InitializeSampleAllocatorEx(2, 24, nullptr, outputType))) ::Release(allocator);
     }
 
     HRESULT Start()
@@ -384,14 +400,16 @@ private:
     static int OnFormat(void *context, const H265_FORMAT *f)
     {
         Decoder *d = static_cast<Decoder *>(context);
-        PI5HEVC_SESSION_IN session = { f->width, f->height };
+        PI5HEVC_SESSION_IN session = { f->width, f->height, f->slots };
         DWORD returned;
+        const LONGLONG from = Now();
         if (!DeviceIoControl(d->device, IOCTL_PI5HEVC_SESSION, &session, sizeof(session), nullptr, 0,
                              &returned, nullptr)) {
             d->failure = HRESULT_FROM_WIN32(GetLastError());
             return -1;
         }
         d->format = *f;
+        d->spentSetup += Now() - from;
         return 0;
     }
 
@@ -425,7 +443,14 @@ private:
 
         const LONGLONG from = Now();
         LONGLONG reading = 0;
-        HRESULT hr = MFCreate2DMediaBuffer(w, h, MFVideoFormat_NV12.Data1, FALSE, &buffer);
+        HRESULT hr = S_OK;
+        if (d->allocator && w == d->width && h == d->height && SUCCEEDED(d->allocator->AllocateSample(&sample)))
+            hr = sample->GetBufferByIndex(0, &buffer);
+        else { /* none free, or a size that is not negotiated yet */
+            hr = MFCreate2DMediaBuffer(w, h, MFVideoFormat_NV12.Data1, FALSE, &buffer);
+            if (SUCCEEDED(hr)) hr = MFCreateSample(&sample);
+            if (SUCCEEDED(hr)) hr = sample->AddBuffer(buffer);
+        }
         if (SUCCEEDED(hr)) hr = buffer->QueryInterface(IID_PPV_ARGS(&flat));
         if (SUCCEEDED(hr)) hr = flat->GetContiguousLength(&bytes);
         if (SUCCEEDED(hr)) hr = flat->Lock2D(&data, &pitch);
@@ -443,8 +468,6 @@ private:
             if (!ok) hr = E_FAIL;
         }
         if (SUCCEEDED(hr)) hr = buffer->SetCurrentLength(bytes);
-        if (SUCCEEDED(hr)) hr = MFCreateSample(&sample);
-        if (SUCCEEDED(hr)) hr = sample->AddBuffer(buffer);
         if (SUCCEEDED(hr)) hr = sample->SetSampleTime(time);
         if (SUCCEEDED(hr) && d->duration) hr = sample->SetSampleDuration(d->duration);
         if (SUCCEEDED(hr)) {
@@ -505,6 +528,7 @@ private:
     long references = 1;
     CRITICAL_SECTION lock;
     IMFMediaType *inputType = nullptr, *outputType = nullptr;
+    IMFVideoSampleAllocatorEx *allocator = nullptr;
     UINT8 *sequence = nullptr;
     UINT32 sequenceBytes = 0;
     UINT32 width = 0, height = 0;
@@ -515,7 +539,7 @@ private:
     LONGLONG duration = 0;
     HRESULT failure = S_OK;
     bool fed = false;
-    LONGLONG spentDecode = 0, spentBuffer = 0, spentRead = 0;
+    LONGLONG spentDecode = 0, spentBuffer = 0, spentRead = 0, spentSetup = 0;
     unsigned int pictures = 0;
 };
 

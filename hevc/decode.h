@@ -10,6 +10,7 @@ typedef struct DECODER {
     PUCHAR Hevc, Intc; /* mapped registers */
     SIZE_T HevcLength, IntcLength;
     BUF Command, Bits, Pu, Coeff;
+    PDEVICE_OBJECT DeviceObject; /* for work items */
     LONG volatile Sessions;
     BOOLEAN ClockStale; /* switch the clock on before the next picture */
     BOOLEAN Wedged;     /* the hardware stopped answering: its memory must stay allocated */
@@ -18,6 +19,7 @@ typedef struct DECODER {
 /* One per open handle: its pictures. */
 typedef struct SESSION {
     ULONG Width, Height; /* 0: none */
+    ULONG Slots;         /* the first this many have buffers */
     SLOT Slot[PI5HEVC_SLOTS];
 } SESSION;
 

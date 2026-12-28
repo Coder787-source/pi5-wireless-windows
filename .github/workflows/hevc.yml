@@ -82,7 +82,7 @@ jobs:
           & $t.ClExe @cl /c /std:c11 /Fomftobj\ hevc\user\h265parse.c hevc\user\h265dec.c hevc\user\cmdgen.c
           if ($LASTEXITCODE) { throw 'decoder sources did not build' }
           & $t.ClExe @cl /EHsc /LD /Fomftobj\ hevc\mft\pi5hevcmft.cpp mftobj\h265parse.obj mftobj\h265dec.obj mftobj\cmdgen.obj /link /MACHINE:ARM64 `
-            /DEF:hevc\mft\pi5hevcmft.def /OUT:tool\pi5hevcmft.dll mfplat.lib mfuuid.lib ole32.lib advapi32.lib @lib
+            /DEF:hevc\mft\pi5hevcmft.def /OUT:tool\pi5hevcmft.dll mfplat.lib mf.lib mfuuid.lib ole32.lib advapi32.lib @lib
           if ($LASTEXITCODE) { throw 'video decoder component did not build' }
           & $t.ClExe @cl /EHsc /Fomftobj\ hevc\mft\mfttest.cpp /link /MACHINE:ARM64 /OUT:tool\pi5hevcmfttest.exe `
             mfplat.lib mfreadwrite.lib mfuuid.lib ole32.lib bcrypt.lib @lib
