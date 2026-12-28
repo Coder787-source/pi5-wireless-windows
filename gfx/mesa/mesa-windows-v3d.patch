@@ -346,17 +346,17 @@ index 4697c86..69a67ba 100644
  #else
  #define LOG_ENTRYPOINT() (void)0
 diff --git a/src/gallium/frontends/d3d10umd/Device.cpp b/src/gallium/frontends/d3d10umd/Device.cpp
-index c4014ce..700fe37 100644
+index c4014ce..e38aa61 100644
 --- a/src/gallium/frontends/d3d10umd/Device.cpp
 +++ b/src/gallium/frontends/d3d10umd/Device.cpp
-@@ -39,6 +39,7 @@
- #include "Rasterizer.h"
- #include "Resource.h"
- #include "Shader.h"
+@@ -52,6 +52,7 @@
+ #include "gallium/winsys/yttrium/gdi/yttrium_gdi_public.h"
+ #include "frontend/winsys_handle.h"
+ #include "virtio/wddm/viogpu_wddm_driver.h"
 +#include "Pi5Share.h"
- #include "State.h"
- #include "Format.h"
  
+ EXTERN_C struct pipe_screen *
+ d3d10_create_screen(gdikmt_device *device);
 @@ -912,6 +913,33 @@ CalcPrivateDeviceSize(D3D10DDI_HADAPTER hAdapter,                          // IN
     return sizeof(Device);
  }
@@ -552,17 +552,17 @@ index c4014ce..700fe37 100644
     if (!IsYttriumMsaaFormat(Format) ||
         IsYttriumMsaaDepthStencilLoadOnlyFormat(Format) ||
 diff --git a/src/gallium/frontends/d3d10umd/DxgiFns.cpp b/src/gallium/frontends/d3d10umd/DxgiFns.cpp
-index 6171aa8..f25c72c 100644
+index 6171aa8..b28edd5 100644
 --- a/src/gallium/frontends/d3d10umd/DxgiFns.cpp
 +++ b/src/gallium/frontends/d3d10umd/DxgiFns.cpp
-@@ -42,6 +42,7 @@
- 
- #include "Format.h"
- #include "Shader.h"
+@@ -51,6 +51,7 @@
+ #include "pipe/p_state.h"
+ #include "util/u_inlines.h"
+ #include "gallium/winsys/yttrium/gdi/yttrium_gdi_public.h"
 +#include "Pi5Share.h"
- #include "State.h"
  
- #include "Debug.h"
+ static const char *
+ dxgi_screen_name(Device *device)
 @@ -152,6 +153,11 @@ _Present(DXGI_DDI_ARG_PRESENT *pPresentData)
     Resource *pSrcResource = CastResource(pPresentData->hSurfaceToPresent);
     const bool yttrium_screen = dxgi_is_yttrium_screen(device);
@@ -638,13 +638,14 @@ index b6ede53..f8583a2 100644
  static void
 diff --git a/src/gallium/frontends/d3d10umd/Pi5Share.cpp b/src/gallium/frontends/d3d10umd/Pi5Share.cpp
 new file mode 100644
-index 0000000..604c5ab
+index 0000000..defdf0f
 --- /dev/null
 +++ b/src/gallium/frontends/d3d10umd/Pi5Share.cpp
-@@ -0,0 +1,386 @@
+@@ -0,0 +1,387 @@
 +/* See Pi5Share.h. */
 +#ifdef PI5_V3D
 +
++#include "State.h"
 +#include "Pi5Share.h"
 +#include "Debug.h"
 +#include "Format.h"
@@ -1030,7 +1031,7 @@ index 0000000..604c5ab
 +#endif
 diff --git a/src/gallium/frontends/d3d10umd/Pi5Share.h b/src/gallium/frontends/d3d10umd/Pi5Share.h
 new file mode 100644
-index 0000000..4e4a4b8
+index 0000000..5f0e716
 --- /dev/null
 +++ b/src/gallium/frontends/d3d10umd/Pi5Share.h
 @@ -0,0 +1,50 @@
@@ -1041,10 +1042,10 @@ index 0000000..4e4a4b8
 + * so that either driver can open it. Finished drawing is copied there by the
 + * kernel driver, in order with every other use of the allocation. */
 +#pragma once
++/* State.h has no include guard: include it first. */
 +
 +#ifdef PI5_V3D
 +
-+#include "State.h"
 +
 +/* Same layout as native/abi.h in the kernel driver. */
 +struct Pi5AllocationInfo {
@@ -1085,17 +1086,17 @@ index 0000000..4e4a4b8
 +
 +#endif
 diff --git a/src/gallium/frontends/d3d10umd/Resource.cpp b/src/gallium/frontends/d3d10umd/Resource.cpp
-index 7b06c02..3241f03 100644
+index 7b06c02..44c2ea0 100644
 --- a/src/gallium/frontends/d3d10umd/Resource.cpp
 +++ b/src/gallium/frontends/d3d10umd/Resource.cpp
-@@ -33,6 +33,7 @@
- 
- #include "Resource.h"
- #include "Format.h"
+@@ -54,6 +54,7 @@
+ #endif
+ #include <stdlib.h>
+ #include <string.h>
 +#include "Pi5Share.h"
- #include "State.h"
- #include "Query.h"
  
+ 
+ #define CONSTANT_PUBLICATION_NONTEMPORAL_MIN_SIZE (4u * 1024u)
 @@ -1007,6 +1008,11 @@ CreateResource(D3D10DDI_HDEVICE hDevice,                                // IN
        templat.flags |= YTTRIUM_GDI_RESOURCE_FLAG_OPTIMAL_SHARED;
     }
@@ -1182,17 +1183,17 @@ index 7b06c02..3241f03 100644
     if (!RestoreConstantBufferOriginal(
            pDevice, pSrcResource,
 diff --git a/src/gallium/frontends/d3d10umd/Shader.cpp b/src/gallium/frontends/d3d10umd/Shader.cpp
-index ed63af4..73e237d 100644
+index ed63af4..c08e6cc 100644
 --- a/src/gallium/frontends/d3d10umd/Shader.cpp
 +++ b/src/gallium/frontends/d3d10umd/Shader.cpp
-@@ -33,6 +33,7 @@
+@@ -62,6 +62,7 @@ OrderedContextWorkerEnabled()
+ }
  
- #include "Shader.h"
- #include "ShaderParse.h"
+ #include <string.h>
 +#include "Pi5Share.h"
- #include "State.h"
- #include "Query.h"
- #include "Rasterizer.h"
+ 
+ 
+ enum ComputeEmulation {
 @@ -1475,6 +1476,13 @@ SetShaderResources(mesa_shader_stage shader_type,                  // IN
     D3D10DDI_HSHADERRESOURCEVIEW *shader_resource_views =
        pDevice->shader_resource_views[shader_type];
