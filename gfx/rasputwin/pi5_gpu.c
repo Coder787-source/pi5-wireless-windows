@@ -84,7 +84,7 @@ ULONG Pi5MmioSlot(ULONGLONG Address)
     ULONG i;
     C_ASSERT(RTL_NUMBER_OF(base) == Vc7MmioV3dHub);
     for (i = 0; i < RTL_NUMBER_OF(base); ++i) if (base[i] == Address) return i;
-    return Vc7MmioCount;
+    return (ULONG)Vc7MmioCount;
 }
 
 VOID Pi5GpuDetach(VOID)
@@ -109,7 +109,7 @@ NTSTATUS Pi5GpuAttach(PVC7_DEVICE_EXTENSION Ext)
     NTSTATUS status;
     ULONG i;
 
-    for (i = 0; i < Vc7MmioV3dHub; ++i) if (Ext->Mmio[i].Virt == NULL) return STATUS_DEVICE_CONFIGURATION_ERROR;
+    for (i = 0; i < (ULONG)Vc7MmioV3dHub; ++i) if (Ext->Mmio[i].Virt == NULL) return STATUS_DEVICE_CONFIGURATION_ERROR;
     Pi5GpuDetach();
     InitializeObjectAttributes(&attributes, &name, OBJ_CASE_INSENSITIVE | OBJ_KERNEL_HANDLE, NULL, NULL);
     status = ZwCreateFile(&handle, GENERIC_READ | GENERIC_WRITE | SYNCHRONIZE, &attributes, &io, NULL, 0,
