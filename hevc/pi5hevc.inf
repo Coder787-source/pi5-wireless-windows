@@ -35,4 +35,4 @@ KmdfService=pi5hevc,WdfSection
 KmdfLibraryVersion=1.33
 [Strings]
 Provider="Pi 5 video decoder for rpi5-uefi"
-Device="Pi 5 HEVC decoder (bring-up, no decoding yet)"
+Device="Pi 5 HEVC decoder (test driver)"
