@@ -18,6 +18,10 @@ $display = 'ACPI\RPI1001\0'
 $gpu = 'ACPI\RPI1000\0'
 $trip = 'HKLM:\SYSTEM\CurrentControlSet\Services\pi5vc7res\Parameters'
 $saved = Join-Path $here 'store-copy'
+# pnputil refuses to disable this device because its driver is in the System class. It only
+# serves the old graphics driver, so its service is set not to start instead.
+$helper = 'HKLM:\SYSTEM\CurrentControlSet\Services\Pi5V3d'
+$helperStart = Join-Path $here 'pi5v3d-start.txt'
 function Say($text) { $line = "$(Get-Date -Format s) $text"; Add-Content $log $line; Write-Host $line }
 function Run([string[]]$arguments) {
     $o = & pnputil @arguments; $code = $LASTEXITCODE
@@ -35,7 +39,10 @@ function OldStore { Get-ChildItem C:\Windows\System32\DriverStore\FileRepository
 function Undo {
     Say "Going back to the previous graphics driver ($(State))"
     Unregister-ScheduledTask -TaskName $task -Confirm:$false -ErrorAction SilentlyContinue
-    $null = & pnputil /enable-device $gpu; Say "enable GPU device -> $LASTEXITCODE"
+    if (Test-Path $helperStart) {
+        Set-ItemProperty $helper Start ([int](Get-Content $helperStart)) -Type DWord
+        Say "GPU helper start type back to $(Get-Content $helperStart)"
+    }
     if (!(OldStore)) { $null = & pnputil /add-driver (Join-Path $here 'previous\pi5graphics.inf'); Say "previous package -> $LASTEXITCODE" }
     foreach ($d in Get-WindowsDriver -Online | Where-Object { (Split-Path $_.OriginalFileName -Leaf) -eq 'vc7km.inf' }) {
         $null = & pnputil /delete-driver $d.Driver /uninstall /force
@@ -69,13 +76,15 @@ if ($Prepare) {
     Run '/add-driver', (Join-Path $here 'pi5-mailbox\pi5mailbox.inf')
     Run '/add-driver', (Join-Path $here 'vc7km\vc7km.inf')
     Run '/add-driver', (Join-Path $here 'pi5-mailbox\pi5mailbox.inf'), '/install'
-    Run '/disable-device', $gpu
+    $start = (Get-ItemProperty $helper).Start
+    if ($start -ne 4) { Set-Content $helperStart $start; Set-ItemProperty $helper Start 4 -Type DWord }
+    Say "GPU helper start type $start -> $((Get-ItemProperty $helper).Start)"
     Say 'Restart Windows, then run this again with -Install.'
     return
 }
 if ($Install) {
     # The GPU device must be off and the new mailbox running before the driver starts.
-    if ((Get-PnpDevice -InstanceId $gpu).Problem -ne 'CM_PROB_DISABLED') { throw 'Run -Prepare and restart first.' }
+    if ([int](Get-PnpDeviceProperty -InstanceId $gpu -KeyName DEVPKEY_Device_ProblemCode).Data -eq 0) { throw 'Run -Prepare and restart first.' }
     $mailbox = [version](Get-PnpDeviceProperty -InstanceId 'ACPI\RPI1012\0' -KeyName DEVPKEY_Device_DriverVersion).Data
     if ($mailbox -lt [version]'0.1.0.17' -or (Get-PnpDevice -InstanceId 'ACPI\RPI1012\0').Status -ne 'OK') { throw 'The new mailbox driver is not running.' }
     Trip 0
