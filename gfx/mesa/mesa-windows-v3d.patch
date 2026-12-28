@@ -320,10 +320,10 @@ index 4697c86..69a67ba 100644
  #else
  #define LOG_ENTRYPOINT() (void)0
 diff --git a/src/gallium/frontends/d3d10umd/Device.cpp b/src/gallium/frontends/d3d10umd/Device.cpp
-index c4014ce..8bd4b68 100644
+index c4014ce..08f9ccf 100644
 --- a/src/gallium/frontends/d3d10umd/Device.cpp
 +++ b/src/gallium/frontends/d3d10umd/Device.cpp
-@@ -912,6 +912,32 @@ CalcPrivateDeviceSize(D3D10DDI_HADAPTER hAdapter,                          // IN
+@@ -912,6 +912,33 @@ CalcPrivateDeviceSize(D3D10DDI_HADAPTER hAdapter,                          // IN
     return sizeof(Device);
  }
  
@@ -348,7 +348,8 @@ index c4014ce..8bd4b68 100644
 +{
 +   char value[4];
 +   DWORD n = GetEnvironmentVariableA("PI5_MESA_TEST", value, sizeof value);
-+   return n == 1 && value[0] >= '0' && value[0] <= '7' ? value[0] - '0' : 0;
++   /* Multisampling is not offered yet: Windows rejects the current answers. */
++   return n == 1 && value[0] >= '0' && value[0] <= '7' ? value[0] - '0' : 6;
 +}
 +#endif
 +
@@ -356,7 +357,7 @@ index c4014ce..8bd4b68 100644
  /*
   * ----------------------------------------------------------------------
   *
-@@ -930,6 +956,8 @@ CreateDevice(D3D10DDI_HADAPTER hAdapter,                 // IN
+@@ -930,6 +957,8 @@ CreateDevice(D3D10DDI_HADAPTER hAdapter,                 // IN
     LOG_ENTRYPOINT();
  
  
@@ -365,7 +366,7 @@ index c4014ce..8bd4b68 100644
     switch (pCreateData->Interface) {
     case D3D10_0_DDI_INTERFACE_VERSION:
     case D3D10_0_x_DDI_INTERFACE_VERSION:
-@@ -978,6 +1006,21 @@ CreateDevice(D3D10DDI_HADAPTER hAdapter,                 // IN
+@@ -978,6 +1007,21 @@ CreateDevice(D3D10DDI_HADAPTER hAdapter,                 // IN
     if (FAILED(residency_hr))
        return residency_hr;
  
@@ -387,7 +388,7 @@ index c4014ce..8bd4b68 100644
     pDevice->hRTCoreLayer = pCreateData->hRTCoreLayer;
     pDevice->UMCallbacks = *pCreateData->pUMCallbacks;
  
-@@ -990,6 +1033,9 @@ CreateDevice(D3D10DDI_HADAPTER hAdapter,                 // IN
+@@ -990,6 +1034,9 @@ CreateDevice(D3D10DDI_HADAPTER hAdapter,                 // IN
        yttrium_gdi_user_logf("d3d10umd: CreateDevice failed to create pipe screen hAdapter=%p hDevice=%p\n",
                              hAdapter.pDrvPrivate,
                              pCreateData->hDrvDevice.pDrvPrivate);
@@ -397,7 +398,7 @@ index c4014ce..8bd4b68 100644
        pDevice->device.base.destroy(&pDevice->device.base);
        mtx_destroy(&pDevice->CreateResourceMtx);
        return E_FAIL;
-@@ -1003,6 +1049,9 @@ CreateDevice(D3D10DDI_HADAPTER hAdapter,                 // IN
+@@ -1003,6 +1050,9 @@ CreateDevice(D3D10DDI_HADAPTER hAdapter,                 // IN
                              pCreateData->hDrvDevice.pDrvPrivate,
                              screen);
        screen->destroy(screen);
@@ -407,7 +408,7 @@ index c4014ce..8bd4b68 100644
        pDevice->device.base.destroy(&pDevice->device.base);
        mtx_destroy(&pDevice->CreateResourceMtx);
        return E_FAIL;
-@@ -1018,6 +1067,9 @@ CreateDevice(D3D10DDI_HADAPTER hAdapter,                 // IN
+@@ -1018,6 +1068,9 @@ CreateDevice(D3D10DDI_HADAPTER hAdapter,                 // IN
                              pipe);
        pipe->destroy(pipe);
        screen->destroy(screen);
@@ -417,7 +418,7 @@ index c4014ce..8bd4b68 100644
        pDevice->device.base.destroy(&pDevice->device.base);
        mtx_destroy(&pDevice->CreateResourceMtx);
        return E_FAIL;
-@@ -1051,6 +1103,9 @@ CreateDevice(D3D10DDI_HADAPTER hAdapter,                 // IN
+@@ -1051,6 +1104,9 @@ CreateDevice(D3D10DDI_HADAPTER hAdapter,                 // IN
        cso_destroy_context(cso);
        pipe->destroy(pipe);
        screen->destroy(screen);
@@ -427,7 +428,7 @@ index c4014ce..8bd4b68 100644
        pDevice->device.base.destroy(&pDevice->device.base);
        mtx_destroy(&pDevice->CreateResourceMtx);
        return E_FAIL;
-@@ -1472,6 +1527,9 @@ DestroyDevice(D3D10DDI_HDEVICE hDevice)   // IN
+@@ -1472,6 +1528,9 @@ DestroyDevice(D3D10DDI_HDEVICE hDevice)   // IN
                   pDevice, NULL, 0, 0, 0,
                   (uint64_t)(uintptr_t)pDevice->screen);
     pDevice->screen->destroy(pDevice->screen);
@@ -437,7 +438,7 @@ index c4014ce..8bd4b68 100644
     pDevice->device.base.destroy(&pDevice->device.base);
     ResourceEvent(RESOURCE_EVENT_DEVICE_DESTROY_END,
                   (uint64_t)(uintptr_t)hDevice.pDrvPrivate,
-@@ -1870,8 +1928,8 @@ is_logic_op_format_supported(DXGI_FORMAT format)
+@@ -1870,8 +1929,8 @@ is_logic_op_format_supported(DXGI_FORMAT format)
  }
  #endif
  
@@ -448,7 +449,7 @@ index c4014ce..8bd4b68 100644
                     DXGI_FORMAT Format,       // IN
                     __out UINT *pFormatCaps)  // OUT
  {
-@@ -1973,6 +2031,24 @@ CheckFormatSupport(D3D10DDI_HDEVICE hDevice, // IN
+@@ -1973,6 +2032,24 @@ CheckFormatSupport(D3D10DDI_HDEVICE hDevice, // IN
     }
  }
  
@@ -473,7 +474,7 @@ index c4014ce..8bd4b68 100644
  
  /*
   * ----------------------------------------------------------------------
-@@ -1993,6 +2069,16 @@ CheckMultisampleQualityLevels(D3D10DDI_HDEVICE hDevice,        // IN
+@@ -1993,6 +2070,16 @@ CheckMultisampleQualityLevels(D3D10DDI_HDEVICE hDevice,        // IN
                                __out UINT *pNumQualityLevels)   // OUT
  {
     *pNumQualityLevels = 0;

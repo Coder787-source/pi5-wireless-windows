@@ -173,6 +173,30 @@ static int get_param(struct drm_v3d_get_param *a)
     }
 }
 
+/* Diagnosis: PI5_MESA_DUMP=1 writes every job, with the memory it uses, to
+ * pi5-job-<n>.bin in the current folder. PI5_MESA_DRY=1 then skips the GPU. */
+static int enabled(const char *name)
+{
+    char value[4];
+    return GetEnvironmentVariableA(name, value, sizeof(value)) == 1 && value[0] == '1';
+}
+
+static void dump_job(const Pi5MesaEscape *p)
+{
+    char name[40]; snprintf(name, sizeof(name), "pi5-job-%u.bin", submits);
+    FILE *f = fopen(name, "wb");
+    if (!f) return;
+    uint32_t head[8] = {0x4a354950, p->BclStart, p->BclEnd, p->RclStart, p->RclEnd,
+                        p->TileAllocAddress, p->TileAllocBytes, p->TileStateAddress};
+    fwrite(head, sizeof(head), 1, f);
+    for (unsigned i = 1; i < MAX_BOS; ++i) {
+        if (!bos[i].live) continue;
+        uint32_t block[2] = {bos[i].gpu, bos[i].size};
+        fwrite(block, sizeof(block), 1, f); fwrite(bos[i].user, 1, bos[i].size, f);
+    }
+    fclose(f);
+}
+
 static int submit_cl(const struct drm_v3d_submit_cl *a)
 {
     Pi5MesaEscape p = {0};
@@ -181,6 +205,8 @@ static int submit_cl(const struct drm_v3d_submit_cl *a)
     p.TileAllocAddress = a->qma; p.TileAllocBytes = a->qms && a->qms < TILE_MIN ? TILE_MIN : a->qms; p.TileStateAddress = a->qts;
     MemoryBarrier();
     ++submits;
+    if (enabled("PI5_MESA_DUMP")) dump_job(&p);
+    if (enabled("PI5_MESA_DRY")) return 0;
     int r = escape(&p);
     if (r) fprintf(stderr, "pi5: submit bcl %08x-%08x rcl %08x-%08x tile %08x/%u state %08x: %s\n",
                    p.BclStart, p.BclEnd, p.RclStart, p.RclEnd, p.TileAllocAddress, p.TileAllocBytes,
