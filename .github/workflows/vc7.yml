@@ -71,7 +71,7 @@ jobs:
           & $t.ClExe /nologo /c /W4 /WX /wd4201 /wd4214 /wd4324 /Qspectre /O2 /Oi /Gy /GF /Gs4096 /kernel /Zl `
             /D_ARM64_ /DARM64 /D_WIN64 /D_UNICODE /DUNICODE /DKMDF_VERSION_MAJOR=1 /DKMDF_VERSION_MINOR=33 /DNTDDI_VERSION=0x0A000010 `
             /external:anglebrackets /external:W0 "/external:I$($t.MsvcRoot)\include" "/external:I$($t.KitInc)\km" `
-            "/external:I$($t.KitInc)\shared" "/external:I$($t.KitInc)\km\crt" "/external:I$($t.WdfInc)" `
+            "/external:I$($t.KitInc)\shared" "/external:I$($t.KitInc)\ucrt" "/external:I$($t.KitInc)\km\crt" "/external:I$($t.WdfInc)" `
             /Fores\pi5vc7res.obj gfx\rasputwin\pi5vc7res.c
           if ($LASTEXITCODE) { throw 'compile failed' }
           & $t.LinkExe /NOLOGO /DRIVER /NODEFAULTLIB /SUBSYSTEM:NATIVE,10.00 /MACHINE:ARM64 /ENTRY:FxDriverEntry `
