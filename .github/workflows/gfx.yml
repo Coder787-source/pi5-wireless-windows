@@ -1,0 +1,50 @@
+# Builds damian5466's Pi 5 graphics driver with the C0/C1 display changes.
+# The signing key exists only on the runner.
+name: Build Pi 5 graphics driver for C1
+on:
+  workflow_dispatch:
+  push:
+    branches: [main, wifi-fix]
+    paths: ["gfx/**", ".github/workflows/gfx.yml"]
+permissions:
+  contents: read
+env:
+  GFX_COMMIT: bbafe94
+jobs:
+  gfx:
+    runs-on: windows-2022
+    defaults:
+      run:
+        shell: powershell
+    steps:
+      - uses: actions/checkout@v4
+      - name: Fetch and patch the driver
+        run: |
+          git clone -q -c core.autocrlf=false https://github.com/damian5466/rpi5-windows-drivers.git upstream
+          if ($LASTEXITCODE) { throw 'clone failed' }
+          git -C upstream checkout -q $env:GFX_COMMIT
+          if ($LASTEXITCODE) { throw 'checkout failed' }
+          git -C upstream apply --verbose --ignore-whitespace "$env:GITHUB_WORKSPACE\gfx\pi5-graphics-c1.patch"
+          if ($LASTEXITCODE) { throw 'patch failed' }
+          git -C upstream apply --verbose --ignore-whitespace "$env:GITHUB_WORKSPACE\gfx\pi5-graphics-start.patch"
+          if ($LASTEXITCODE) { throw 'WDDM 2 patch failed' }
+      - name: Build and test-sign
+        run: |
+          $cert = New-SelfSignedCertificate -Type CodeSigningCert -Subject 'CN=Pi 5 graphics test build' `
+            -CertStoreLocation Cert:\CurrentUser\My -HashAlgorithm SHA256 -NotAfter (Get-Date).AddYears(5)
+          .\upstream\build.ps1 -Driver pi5-graphics -Output "$env:GITHUB_WORKSPACE\out" -CertificateThumbprint $cert.Thumbprint
+          # Same source with the driver's own logging enabled, for diagnosing failures.
+          .\upstream\build.ps1 -Driver pi5-graphics -Output "$env:GITHUB_WORKSPACE\out\debug" -Configuration Debug -CertificateThumbprint $cert.Thumbprint
+          # The GPU service gained a command-list request for Mesa.
+          .\upstream\build.ps1 -Driver pi5-v3d -Output "$env:GITHUB_WORKSPACE\out\v3d" -CertificateThumbprint $cert.Thumbprint
+          Export-Certificate -Cert $cert -FilePath .\out\pi5-gfx-test.cer | Out-Null
+          Remove-Item "Cert:\CurrentUser\My\$($cert.Thumbprint)" -DeleteKey
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pi5-graphics-start
+          if-no-files-found: error
+          path: |
+            out
+            !out/.work
+            !out/debug/.work
+            !out/v3d/.work

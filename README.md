@@ -23,9 +23,9 @@ This list is newer than the notes below it.
 | Wi-Fi | Works, but can be slow and drop out |
 | HDMI sound | Works on the one monitor tried |
 | Bluetooth, Ethernet | Not tested yet |
-| Graphics | In progress. Mesa's Pi driver has drawn a test triangle; apps and browsers can't use it yet |
+| Graphics | Mesa runs WebGL in Edge and off-screen Direct3D 10.1 on the GPU, opt-in for each program. The desktop and normal page drawing don't use it yet. See [gfx/mesa](gfx/mesa/README.md) |
 
-Newer work is on the `wifi-fix` branch. The `mesa-test-bin` branch holds
+Newer Wi-Fi and sound work is on the `wifi-fix` branch. The `mesa-test-bin` branch holds
 throwaway test files, not something to install. The experimental Mesa interface
 in the graphics driver is off by default: turning it on lets any program on the
 PC send unchecked commands to the GPU.
@@ -64,6 +64,7 @@ Changes 1 and 2 come from eggfly's Compute Module 5 patch. Changes 3 and 4 are n
   [his release](https://github.com/damian5466/rpi5-windows-drivers/releases/tag/0.1a).
 - `wifi/`: the Wi-Fi installer. The driver itself is added by the build below.
 - `uefi/`: the source of the firmware patch.
+- `gfx/`: patches and builds for GPU drawing with Mesa.
 
 ## Build the Wi-Fi driver
 
@@ -182,6 +183,8 @@ names, so check it before you share it.
 
 - `uefi/`: BSD-2-Clause-Patent, the same as edk2-platforms.
 - `Install.ps1`, `wifi/Install-Pi5Wifi.ps1` and the workflow: MIT.
+- `gfx/`: MIT for the Mesa patch and tools; BSD-2-Clause-Patent for the patches to
+  damian5466's drivers.
 - `damian/`: BSD-2-Clause-Patent, except where a package has its own license file.
   See `damian/SOURCE.txt`.
 - Wi-Fi driver: GPL-3.0-or-later. The chip firmware has its own license.
