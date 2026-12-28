@@ -81,7 +81,7 @@ index 229754c..75f1cf4 100644
  v3d_job_free(struct v3d_context *v3d, struct v3d_job *job)
  {
 diff --git a/src/gallium/drivers/v3d/v3d_resource.c b/src/gallium/drivers/v3d/v3d_resource.c
-index 33df0d0..287c8b6 100644
+index 33df0d0..0090431 100644
 --- a/src/gallium/drivers/v3d/v3d_resource.c
 +++ b/src/gallium/drivers/v3d/v3d_resource.c
 @@ -41,6 +41,12 @@
@@ -153,6 +153,31 @@ index 33df0d0..287c8b6 100644
                  break;
          default:
                  mesa_loge("Attempt to import unsupported handle type %d",
+@@ -1211,3 +1225,24 @@ v3d_resource_context_init(struct pipe_context *pctx)
+         pctx->generate_mipmap = v3d_generate_mipmap;
+         pctx->flush_resource = v3d_flush_resource;
+ }
++
++#ifdef _WIN32
++/* For the Direct3D layer, which shares pictures with Windows. */
++uint64_t pi5_resource_writes(struct pipe_resource *resource);
++uint32_t pi5_resource_address(struct pipe_resource *resource, uint32_t *stride);
++
++/* Changes whenever the GPU or CPU writes the picture. */
++uint64_t
++pi5_resource_writes(struct pipe_resource *resource)
++{
++        return v3d_resource(resource)->writes;
++}
++
++uint32_t
++pi5_resource_address(struct pipe_resource *resource, uint32_t *stride)
++{
++        struct v3d_resource *rsc = v3d_resource(resource);
++        *stride = rsc->slices[0].stride;
++        return rsc->bo->offset + rsc->slices[0].offset;
++}
++#endif
 diff --git a/src/gallium/drivers/v3d/v3d_screen.c b/src/gallium/drivers/v3d/v3d_screen.c
 index ac7b2bf..fc8a17c 100644
 --- a/src/gallium/drivers/v3d/v3d_screen.c
