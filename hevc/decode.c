@@ -135,7 +135,7 @@ static VOID ClearInterrupts(DECODER *d)
 }
 
 /* The interrupt line is left unconnected: poll the latched status instead. */
-static BOOLEAN WaitFor(DECODER *d, ULONG bit, ULONG *microseconds)
+static BOOLEAN WaitFor(DECODER *d, ULONG bit, unsigned int *microseconds)
 {
     LARGE_INTEGER frequency, start = KeQueryPerformanceCounter(&frequency), now, pause;
     ULONG64 elapsed;
@@ -144,7 +144,7 @@ static BOOLEAN WaitFor(DECODER *d, ULONG bit, ULONG *microseconds)
         ULONG value = READ_REGISTER_ULONG((PULONG)d->Intc);
         now = KeQueryPerformanceCounter(NULL);
         elapsed = (ULONG64)(now.QuadPart - start.QuadPart) * 1000000 / (ULONG64)frequency.QuadPart;
-        *microseconds = (ULONG)elapsed;
+        *microseconds = (unsigned int)elapsed;
         if (value & bit) {
             WRITE_REGISTER_ULONG((PULONG)d->Intc, value & IRQ_KEEP);
             return TRUE;
