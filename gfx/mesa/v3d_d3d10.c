@@ -5,6 +5,8 @@
 #include "util/macros.h"
 #include "util/xmlconfig.h"
 #include "v3d/v3d_screen.h"
+#include "v3d/v3d_context.h"
+#include "v3d/v3d_resource.h"
 #include "pi5_winsys.h"
 #include <stdio.h>
 
@@ -26,4 +28,17 @@ struct pipe_screen *d3d10_create_screen(struct gdikmt_device *device)
     config.options = &cache;
     config.options_info = &info;
     return v3d_screen_create(fd, &config, NULL);
+}
+
+/* Changes whenever the GPU or CPU writes the picture. */
+uint64_t pi5_resource_writes(struct pipe_resource *resource)
+{
+    return v3d_resource(resource)->writes;
+}
+
+uint32_t pi5_resource_address(struct pipe_resource *resource, uint32_t *stride)
+{
+    struct v3d_resource *r = v3d_resource(resource);
+    *stride = r->slices[0].stride;
+    return r->bo->offset + r->slices[0].offset;
 }
