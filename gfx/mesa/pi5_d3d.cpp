@@ -60,10 +60,13 @@ static LONG CALLBACK debug_text(EXCEPTION_POINTERS *e)
     if (e->ExceptionRecord->ExceptionCode == 0x40010006 && e->ExceptionRecord->NumberParameters >= 2) {
         const char *text = (const char *)e->ExceptionRecord->ExceptionInformation[1];
         printf("  debug: %s", text);
-        /* Which check in Windows made it give the device up? */
-        if (!made && !strcmp(text, "DestroyDevice\n")) walk(*e->ContextRecord);
         fflush(stdout);
         return EXCEPTION_CONTINUE_EXECUTION;
+    }
+    if (e->ExceptionRecord->ExceptionCode == 0xE06D7363 && !made) { /* C++ throw inside the runtime */
+        const DWORD *thrown = (const DWORD *)e->ExceptionRecord->ExceptionInformation[1];
+        printf("  thrown: %08lx\n", thrown ? (unsigned long)*thrown : 0);
+        walk(*e->ContextRecord);
     }
     return EXCEPTION_CONTINUE_SEARCH;
 }
