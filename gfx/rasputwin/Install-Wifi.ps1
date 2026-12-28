@@ -38,6 +38,17 @@ function RestoreProfiles {
         Say "profile: $((& netsh wlan add profile filename="$($f.FullName)" user=all) -join ' ')"
     }
 }
+function RestoreCategory {
+    $a = Adapter
+    $wanted = Get-Content (Join-Path $previous 'category.txt') -ErrorAction SilentlyContinue
+    if ($a -and $wanted -eq 'Private') { Set-NetConnectionProfile -InterfaceIndex $a.ifIndex -NetworkCategory Private -ErrorAction SilentlyContinue }
+}
+function Connect($seconds) {
+    if (WaitOnline 30) { RestoreCategory; return $true }
+    RestoreProfiles
+    if (WaitOnline $seconds) { RestoreCategory; return $true }
+    $false
+}
 function GoBack {
     Say 'Going back to the previous Wi-Fi driver'
     foreach ($d in Packages $ours) { $null = & pnputil /delete-driver $d.Driver /uninstall /force; Say "removed $($d.Driver) -> $LASTEXITCODE" }
@@ -45,10 +56,8 @@ function GoBack {
         $null = & pnputil /add-driver $inf.FullName /install; Say "restored $($inf.Name) -> $LASTEXITCODE"
     }
     $null = & pnputil /scan-devices
-    Start-Sleep 20
-    RestoreProfiles
-    Say "online after going back: $(WaitOnline 120)"
-    DropTask $checkTask
+    Set-Content (Join-Path $previous 'mode.txt') 'back'
+    Restart-Computer -Force
 }
 
 if ($Install) {
@@ -66,6 +75,13 @@ if ($Install) {
     if (!(Get-ChildItem "$previous\profiles" -Filter *.xml)) { throw 'No saved Wi-Fi network found.' }
     Set-Content (Join-Path $previous 'inf.txt') $inf
     Set-Content (Join-Path $previous 'boots.txt') 0
+    Set-Content (Join-Path $previous 'mode.txt') 'new'
+    Set-Content (Join-Path $previous 'category.txt') (Get-NetConnectionProfile -InterfaceIndex $a.ifIndex).NetworkCategory
+    $key = 'HKLM:\SYSTEM\CurrentControlSet\Services\brcmfmac_sdio\Parameters'
+    New-Item $key -Force | Out-Null
+    $mac = [byte[]]($a.MacAddress -split '[-:]' | ForEach-Object { [Convert]::ToByte($_, 16) })
+    if ($mac.Count -ne 6) { throw 'Could not read the current Wi-Fi address.' }
+    New-ItemProperty $key -Name WifiMac -PropertyType Binary -Value $mac -Force | Out-Null
     $trust = Join-Path $here 'pi5-rwwifi-test.cer'
     foreach ($store in 'Root', 'TrustedPublisher') { Import-Certificate -FilePath $trust -CertStoreLocation "Cert:\LocalMachine\$store" | Out-Null }
     foreach ($n in $ours) {
@@ -76,7 +92,7 @@ if ($Install) {
     Task $checkTask '-Check' (New-ScheduledTaskTrigger -AtStartup)
     Task $swapTask '-Swap' $null
     Start-ScheduledTask $swapTask
-    Say 'Swap started in the background.'
+    Say 'Swap started in the background; Windows will restart.'
 }
 elseif ($Swap) {
     try {
@@ -86,26 +102,32 @@ elseif ($Swap) {
         foreach ($n in $ours) {
             $null = & pnputil /add-driver (Join-Path $here "$($n -replace '\.inf$')\$n") /install; Say "installed $n -> $LASTEXITCODE"
         }
-        $null = & pnputil /scan-devices
-        Start-Sleep 30
-        RestoreProfiles
-        if (WaitOnline 180) { $a = Adapter; Say "online: $($a.InterfaceDescription) $($a.LinkSpeed)" }
-        else {
-            Say "not online. Adapter: $((Adapter).Status)"
-            Get-PnpDevice -PresentOnly | Where-Object InstanceId -like 'SD\VID_02D0*' | ForEach-Object { Say "$($_.InstanceId) $($_.Status) $($_.Problem)" }
-            GoBack
-        }
-    } catch { Say "swap failed: $_"; GoBack }
-    finally { DropTask $swapTask }
+        DropTask $swapTask
+        Restart-Computer -Force
+    } catch { Say "swap failed: $_"; DropTask $swapTask; GoBack }
 }
 elseif ($Check) {
+    DropTask $swapTask
     $count = Join-Path $previous 'boots.txt'
     $boots = 1 + [int](Get-Content $count)
     Set-Content $count $boots
-    # Three starts without reaching the network (including crashes) means go back without waiting.
-    if ($boots -lt 3 -and (WaitOnline 150)) { Set-Content $count 0; Say 'start check: online' }
-    else { Say "start check failed (start $boots)"; GoBack; Restart-Computer -Force }
+    if ((Get-Content (Join-Path $previous 'mode.txt')) -eq 'back') {
+        Say "start after going back, online: $(Connect 150)"
+        DropTask $checkTask
+    }
+    # A third start without a good one (crashes) means go back without waiting.
+    elseif ($boots -lt 3 -and (Connect 150)) { Set-Content $count 0; Say "start check: online, $((Adapter).InterfaceDescription)" }
+    else {
+        Say "start check failed (start $boots), adapter: $((Adapter).Status)"
+        Get-PnpDevice -PresentOnly | Where-Object InstanceId -like 'SD\VID_02D0*' | ForEach-Object { Say "$($_.InstanceId) $($_.Status) $($_.Problem)" }
+        GoBack
+    }
 }
 elseif ($Keep) { DropTask $checkTask; Say 'Keeping RasPutWin Wi-Fi.' }
-elseif ($Remove) { Task $swapTask '-Check' $null; Set-Content (Join-Path $previous 'boots.txt') 9; Start-ScheduledTask $swapTask; Say 'Going back in the background (restarts Windows).' }
+elseif ($Remove) {
+    Task $checkTask '-Check' (New-ScheduledTaskTrigger -AtStartup)
+    Set-Content (Join-Path $previous 'boots.txt') 9
+    Task $swapTask '-Check' $null; Start-ScheduledTask $swapTask
+    Say 'Going back in the background (restarts Windows).'
+}
 else { Get-Content $log -Tail 20; $a = Adapter; "adapter: $($a.InterfaceDescription) $($a.Status) $($a.LinkSpeed)" }

@@ -2,7 +2,7 @@ name: RasPutWin Wi-Fi
 on:
   push:
     branches: [wifi-fix]
-    paths: ['gfx/rasputwin/Install-Wifi.ps1', '.github/workflows/rwwifi.yml']
+    paths: ['gfx/rasputwin/Install-Wifi.ps1', 'gfx/rasputwin/adapt_wifi.py', '.github/workflows/rwwifi.yml']
   workflow_dispatch:
 env:
   RASPUTWIN_COMMIT: 35d402dd4d057fca83eb584d2de7b890f2a1f002
@@ -13,12 +13,20 @@ jobs:
     defaults: { run: { shell: pwsh } }
     steps:
       - uses: actions/checkout@v4
-      - name: Build RasPutWin Wi-Fi (source unchanged)
+      - name: Check the install script reads cleanly
+        shell: powershell
+        run: |
+          $errors = $null
+          $null = [Management.Automation.Language.Parser]::ParseFile("$PWD\gfx\rasputwin\Install-Wifi.ps1", [ref]$null, [ref]$errors)
+          if ($errors) { $errors; throw 'script has syntax errors' }
+      - name: Build RasPutWin Wi-Fi
         run: |
           git clone -q -c core.autocrlf=false https://github.com/jay0lee/rasputwin.git rw
           if ($LASTEXITCODE) { throw 'clone failed' }
           git -C rw checkout -q $env:RASPUTWIN_COMMIT
           if ($LASTEXITCODE) { throw 'checkout failed' }
+          python gfx\rasputwin\adapt_wifi.py rw
+          if ($LASTEXITCODE) { throw 'adapting failed' }
           # The throwaway signing certificate is ours, so it must not carry their name.
           foreach ($f in 'New-DriverSigningCert.ps1', 'build_kmdf_driver.ps1') {
             $p = "rw\tools\windows\$f"
