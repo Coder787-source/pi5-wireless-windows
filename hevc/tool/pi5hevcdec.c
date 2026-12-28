@@ -25,6 +25,8 @@ typedef struct TOOL {
 #ifdef _WIN32
     HANDLE device;
     unsigned char *nv12, *i420;
+    unsigned char *reference; /* raw I420 pictures to compare byte by byte */
+    size_t reference_bytes;
 #endif
 } TOOL;
 
@@ -105,6 +107,36 @@ static int OnDecode(void *context, const void *job, size_t bytes)
     return 0;
 }
 
+#ifdef _WIN32
+/* Where a picture differs from the expected one, plane by plane. */
+static void Differences(const unsigned char *got, const unsigned char *want, unsigned int w, unsigned int h,
+                        unsigned int picture)
+{
+    static const char *const name[3] = { "luma", "Cb", "Cr" };
+    unsigned int plane, x, y;
+    for (plane = 0; plane < 3; ++plane) {
+        const unsigned int pw = plane ? w / 2 : w, ph = plane ? h / 2 : h;
+        unsigned int count = 0, x0 = pw, y0 = ph, x1 = 0, y1 = 0, largest = 0;
+        for (y = 0; y < ph; ++y)
+            for (x = 0; x < pw; ++x) {
+                const int d = (int)got[(size_t)y * pw + x] - (int)want[(size_t)y * pw + x];
+                if (!d) continue;
+                ++count;
+                if (x < x0) x0 = x;
+                if (x > x1) x1 = x;
+                if (y < y0) y0 = y;
+                if (y > y1) y1 = y;
+                if ((unsigned int)(d < 0 ? -d : d) > largest) largest = (unsigned int)(d < 0 ? -d : d);
+            }
+        if (count)
+            printf("picture %u %s: %u of %u differ, x %u-%u, y %u-%u, by up to %u\n",
+                   picture, name[plane], count, pw * ph, x0, x1, y0, y1, largest);
+        got += (size_t)pw * ph;
+        want += (size_t)pw * ph;
+    }
+}
+#endif
+
 static int OnOutput(void *context, unsigned int slot, long long time)
 {
     TOOL *t = context;
@@ -141,6 +173,8 @@ static int OnOutput(void *context, unsigned int slot, long long time)
             cb[i] = t->nv12[(size_t)w * h + 2 * i];
             cr[i] = t->nv12[(size_t)w * h + 2 * i + 1];
         }
+        if (t->reference && (size_t)(t->outputs + 1) * bytes <= t->reference_bytes)
+            Differences(t->i420, t->reference + (size_t)t->outputs * bytes, w, h, t->outputs);
         if (BCryptHash(BCRYPT_MD5_ALG_HANDLE, NULL, 0, t->i420, (ULONG)bytes, md5, sizeof(md5)) == 0 &&
             t->outputs < t->expected_count && memcmp(md5, t->expected[t->outputs], 16) == 0)
             ++t->matched;
@@ -193,7 +227,7 @@ int main(int argc, char **argv)
 {
     static TOOL tool;
     const H265DEC_CALLBACKS callbacks = { OnFormat, OnDecode, OnOutput };
-    const char *clip = NULL, *md5 = NULL, *dump = NULL;
+    const char *clip = NULL, *md5 = NULL, *dump = NULL, *yuv = NULL;
     unsigned char *data;
     size_t size = 0;
     H265DEC *decoder;
@@ -202,6 +236,7 @@ int main(int argc, char **argv)
     for (i = 1; i < argc; ++i) {
         if (!strcmp(argv[i], "--md5") && i + 1 < argc) md5 = argv[++i];
         else if (!strcmp(argv[i], "--dump") && i + 1 < argc) dump = argv[++i];
+        else if (!strcmp(argv[i], "--yuv") && i + 1 < argc) yuv = argv[++i];
         else if (!strcmp(argv[i], "--repeat") && i + 1 < argc) passes = atoi(argv[++i]);
         else clip = argv[i];
     }
@@ -210,6 +245,11 @@ int main(int argc, char **argv)
         return 2;
     }
     if (md5) LoadExpected(&tool, md5);
+#ifdef _WIN32
+    if (yuv) tool.reference = Load(yuv, &tool.reference_bytes);
+#else
+    (void)yuv;
+#endif
     if (dump) {
         tool.dump = fopen(dump, "wb");
         if (!tool.dump) return 2;
