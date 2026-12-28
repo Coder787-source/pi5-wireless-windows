@@ -36,8 +36,24 @@ static std::string Md5(const std::vector<BYTE> &data)
     return text;
 }
 
+/* Where the time goes: reading the file, decoding, fetching pictures, checking them. */
+static double spent[4];
+struct Timed {
+    int part;
+    LARGE_INTEGER from;
+    explicit Timed(int p) : part(p) { QueryPerformanceCounter(&from); }
+    ~Timed()
+    {
+        LARGE_INTEGER to, f;
+        QueryPerformanceCounter(&to);
+        QueryPerformanceFrequency(&f);
+        spent[part] += (double)(to.QuadPart - from.QuadPart) * 1000 / (double)f.QuadPart;
+    }
+};
+
 static void Picture(IMFSample *sample, UINT32 w, UINT32 h)
 {
+    Timed timed(3);
     IMFMediaBuffer *buffer = nullptr;
     BYTE *data = nullptr;
     DWORD bytes = 0;
@@ -69,7 +85,11 @@ static void Pull(IMFTransform *decoder, UINT32 *w, UINT32 *h)
     for (;;) {
         MFT_OUTPUT_DATA_BUFFER output = {};
         DWORD status = 0;
-        HRESULT hr = decoder->ProcessOutput(0, 1, &output, &status);
+        HRESULT hr;
+        {
+            Timed timed(2);
+            hr = decoder->ProcessOutput(0, 1, &output, &status);
+        }
         if (hr == MF_E_TRANSFORM_NEED_MORE_INPUT) return;
         if (hr == MF_E_TRANSFORM_STREAM_CHANGE) {
             IMFMediaType *type = nullptr;
@@ -189,7 +209,10 @@ int main(int argc, char **argv)
     for (;;) {
         DWORD flags = 0;
         IMFSample *sample = nullptr;
-        Check(reader->ReadSample(video, 0, nullptr, &flags, nullptr, &sample), "ReadSample");
+        {
+            Timed timed(0);
+            Check(reader->ReadSample(video, 0, nullptr, &flags, nullptr, &sample), "ReadSample");
+        }
         if (flags & MF_SOURCE_READERF_CURRENTMEDIATYPECHANGED) {
             IMFMediaType *type = nullptr;
             if (windows && SUCCEEDED(reader->GetCurrentMediaType(video, &type))) {
@@ -200,7 +223,10 @@ int main(int argc, char **argv)
         if (sample) {
             if (windows) Picture(sample, w, h);
             else {
-                Check(decoder->ProcessInput(0, sample, 0), "ProcessInput");
+                {
+                    Timed timed(1);
+                    Check(decoder->ProcessInput(0, sample, 0), "ProcessInput");
+                }
                 Pull(decoder, &w, &h);
             }
             sample->Release();
@@ -219,6 +245,9 @@ int main(int argc, char **argv)
     const bool passed = shown == expected.size() && matched == shown;
     printf("%ux%u: %u of %zu pictures identical to software decode, %.0f per second - %s\n", w, h, matched,
            expected.size(), seconds > 0 ? shown / seconds : 0, passed ? "PASSED" : "FAILED");
+    if (shown)
+        printf("per picture, ms: file %.2f, decode %.2f, fetch %.2f, check %.2f\n", spent[0] / shown,
+               spent[1] / shown, spent[2] / shown, spent[3] / shown);
     MFShutdown();
     return passed ? 0 : 1;
 }
