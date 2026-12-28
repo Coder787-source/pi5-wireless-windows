@@ -310,7 +310,9 @@ int h265_parse_sps(H265_PARAMETERS *params, const unsigned char *nal, size_t siz
     }
     s->c.bit_depth_luma_minus8 = (unsigned char)uec(&b, 8);
     s->c.bit_depth_chroma_minus8 = (unsigned char)uec(&b, 8);
-    if (s->c.bit_depth_luma_minus8 || s->c.bit_depth_chroma_minus8) goto out; /* 8-bit only */
+    /* Main and Main 10: 8 or 10 bits, the same for both. */
+    if (s->c.bit_depth_luma_minus8 != s->c.bit_depth_chroma_minus8 ||
+        (s->c.bit_depth_luma_minus8 != 0 && s->c.bit_depth_luma_minus8 != 2)) goto out;
     s->c.log2_max_pic_order_cnt_lsb_minus4 = (unsigned char)uec(&b, 12);
     present = u(&b, 1);
     for (i = present ? 0 : sub_layers; i <= sub_layers; ++i) {
@@ -346,7 +348,15 @@ int h265_parse_sps(H265_PARAMETERS *params, const unsigned char *nal, size_t siz
     s->c.num_short_term_ref_pic_sets = (unsigned char)s->rps_count;
     for (i = 0; i < s->rps_count && !b.failed; ++i)
         short_term_rps(&b, &s->rps[i], s->rps, i, s->rps_count);
-    if (u(&b, 1)) goto out; /* long-term reference pictures: not handled */
+    if (u(&b, 1)) {
+        s->c.flags |= V4L2_HEVC_SPS_FLAG_LONG_TERM_REF_PICS_PRESENT;
+        s->lt_count = uec(&b, 32);
+        s->c.num_long_term_ref_pics_sps = (unsigned char)s->lt_count;
+        for (i = 0; i < s->lt_count && !b.failed; ++i) {
+            s->lt_lsb[i] = u(&b, s->c.log2_max_pic_order_cnt_lsb_minus4 + 4u);
+            s->lt_used[i] = (unsigned char)u(&b, 1);
+        }
+    }
     if (u(&b, 1)) s->c.flags |= V4L2_HEVC_SPS_FLAG_SPS_TEMPORAL_MVP_ENABLED;
     if (u(&b, 1)) s->c.flags |= V4L2_HEVC_SPS_FLAG_STRONG_INTRA_SMOOTHING_ENABLED;
     /* The rest (display information and extensions) is not needed. */
@@ -391,7 +401,7 @@ int h265_parse_pps(H265_PARAMETERS *params, const unsigned char *nal, size_t siz
     FLAG(CABAC_INIT_PRESENT);
     p->c.num_ref_idx_l0_default_active_minus1 = (unsigned char)uec(&b, 14);
     p->c.num_ref_idx_l1_default_active_minus1 = (unsigned char)uec(&b, 14);
-    p->c.init_qp_minus26 = (signed char)sec(&b, -26, 25);
+    p->c.init_qp_minus26 = (signed char)sec(&b, -38, 25); /* as low as -38 for 10 bits */
     FLAG(CONSTRAINED_INTRA_PRED);
     FLAG(TRANSFORM_SKIP_ENABLED);
     if (u(&b, 1)) {
@@ -549,6 +559,28 @@ int h265_parse_slice(const H265_PARAMETERS *params, const unsigned char *nal, si
                 if (index >= sps->rps_count) goto out;
                 s->rps = sps->rps[index];
             }
+            if (sps->c.flags & V4L2_HEVC_SPS_FLAG_LONG_TERM_REF_PICS_PRESENT) {
+                const unsigned int from_sps = sps->lt_count ? uec(&b, sps->lt_count) : 0;
+                const unsigned int own = uec(&b, 16);
+                unsigned int cycle = 0;
+                if (from_sps + own > 16) goto out;
+                s->lt_count = from_sps + own;
+                for (i = 0; i < s->lt_count && !b.failed; ++i) {
+                    if (i < from_sps) {
+                        const unsigned int index = sps->lt_count > 1 ? u(&b, bits_for(sps->lt_count)) : 0;
+                        if (index >= sps->lt_count) goto out;
+                        s->lt_lsb[i] = sps->lt_lsb[index];
+                        s->lt_used[i] = sps->lt_used[index];
+                    } else {
+                        s->lt_lsb[i] = u(&b, sps->c.log2_max_pic_order_cnt_lsb_minus4 + 4u);
+                        s->lt_used[i] = (unsigned char)u(&b, 1);
+                    }
+                    if (i == 0 || i == from_sps) cycle = 0; /* counted up within each group */
+                    s->lt_msb_present[i] = (unsigned char)u(&b, 1);
+                    if (s->lt_msb_present[i]) cycle += uec(&b, 65535);
+                    s->lt_msb_cycle[i] = cycle;
+                }
+            }
             if (sps->c.flags & V4L2_HEVC_SPS_FLAG_SPS_TEMPORAL_MVP_ENABLED) tmvp = (int)u(&b, 1);
         }
         if (sps->c.flags & V4L2_HEVC_SPS_FLAG_SAMPLE_ADAPTIVE_OFFSET) {
@@ -556,6 +588,7 @@ int h265_parse_slice(const H265_PARAMETERS *params, const unsigned char *nal, si
             sao_chroma = (int)u(&b, 1);
         }
         for (i = 0; i < s->rps.negative + s->rps.positive; ++i) total += s->rps.used[i];
+        for (i = 0; i < s->lt_count; ++i) total += s->lt_used[i];
         p->flags = V4L2_HEVC_SLICE_PARAMS_FLAG_COLLOCATED_FROM_L0;
         if (p->slice_type != V4L2_HEVC_SLICE_TYPE_I) {
             const int is_b = p->slice_type == V4L2_HEVC_SLICE_TYPE_B;

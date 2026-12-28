@@ -21,6 +21,9 @@ typedef struct H265_SPS {
     unsigned int max_num_reorder, max_latency_plus1, max_dec_pic_buffering;
     unsigned int rps_count;
     H265_RPS rps[64];
+    unsigned int lt_count; /* long-term candidates listed in the SPS */
+    unsigned int lt_lsb[32];
+    unsigned char lt_used[32];
     struct v4l2_ctrl_hevc_scaling_matrix scaling;
 } H265_SPS;
 
@@ -37,6 +40,10 @@ typedef struct H265_SLICE {
     int first_in_pic, no_output_of_prior_pics, pic_output;
     unsigned int pps_id, poc_lsb;
     H265_RPS rps;
+    /* Long-term references: low bits of each one's order count, and if given, which wrap. */
+    unsigned int lt_count;
+    unsigned int lt_lsb[16], lt_msb_cycle[16];
+    unsigned char lt_used[16], lt_msb_present[16];
     int modification[2];
     unsigned char list_entry[2][32];
     size_t header_bytes; /* offset of the slice data in the NAL unit */

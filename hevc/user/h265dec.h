@@ -6,7 +6,8 @@
 typedef struct H265DEC H265DEC;
 
 typedef struct H265_FORMAT {
-    unsigned int width, height;               /* buffers: multiples of 128 and 8 */
+    unsigned int width, height;               /* buffers: multiples of 128 (96 if 10-bit) and 8 */
+    unsigned int bit_depth;                   /* 8 or 10 */
     unsigned int slots;                       /* pictures that must be held at once */
     unsigned int picture_width, picture_height, left, top; /* the part to show */
 } H265_FORMAT;

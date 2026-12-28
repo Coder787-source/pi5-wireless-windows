@@ -119,14 +119,22 @@ VOID DecodeFree(DECODER *d)
     Release(&d->Coeff);
 }
 
+static NTSTATUS Reserve(BUF *buffer, SIZE_T size)
+{
+    if (buffer->Va != NULL && buffer->Size >= size) return STATUS_SUCCESS;
+    Release(buffer);
+    return Allocate(buffer, size, MmWriteCombined);
+}
+
 NTSTATUS DecodeSession(DECODER *d, SESSION *session, const PI5HEVC_SESSION_IN *in)
 {
-    ULONG i, width = in->Width, height = in->Height;
-    SIZE_T luma, mv;
+    ULONG i, width = in->Width, height = in->Height, column = in->BitDepth == 10 ? 96 : 128, row;
+    SIZE_T luma, mv, work;
     NTSTATUS status = STATUS_SUCCESS;
 
     if (d->Wedged) return STATUS_DEVICE_NOT_READY;
-    if (width < 128 || width > PI5HEVC_MAX_WIDTH || (width & 127) ||
+    if ((in->BitDepth != 8 && in->BitDepth != 10) ||
+        width < column || width > PI5HEVC_MAX_WIDTH + column - 1 || width % column ||
         height < 64 || height > PI5HEVC_MAX_HEIGHT || (height & 7) ||
         in->Slots == 0 || in->Slots > PI5HEVC_SLOTS) return STATUS_INVALID_PARAMETER;
     DecodeSessionFree(d, session);
@@ -136,16 +144,18 @@ NTSTATUS DecodeSession(DECODER *d, SESSION *session, const PI5HEVC_SESSION_IN *i
     }
     if (d->Command.Va == NULL) status = Allocate(&d->Command, PI5HEVC_MAX_COMMANDS * sizeof(ULONG64), MmWriteCombined);
     if (NT_SUCCESS(status) && d->Bits.Va == NULL) status = Allocate(&d->Bits, BITS_ALLOC, MmWriteCombined);
-    if (NT_SUCCESS(status) && d->Pu.Va == NULL)
-        status = Allocate(&d->Pu, (SIZE_T)PI5HEVC_MAX_WIDTH * PI5HEVC_MAX_HEIGHT, MmWriteCombined);
-    if (NT_SUCCESS(status) && d->Coeff.Va == NULL)
-        status = Allocate(&d->Coeff, (SIZE_T)PI5HEVC_MAX_WIDTH * PI5HEVC_MAX_HEIGHT * 2, MmWriteCombined);
-    luma = (SIZE_T)width * height;
-    mv = (SIZE_T)width * (ALIGN_UP_BY(height, 64) >> 4);
+    /* The working buffers grow to suit the largest pictures seen. */
+    work = (SIZE_T)width * height;
+    if (work < 1024 * 1024) work = 1024 * 1024;
+    if (NT_SUCCESS(status)) status = Reserve(&d->Pu, work);
+    if (NT_SUCCESS(status)) status = Reserve(&d->Coeff, work * 2);
+    row = width / column * 128;
+    luma = (SIZE_T)row * height;
+    mv = (SIZE_T)ALIGN_UP_BY(width, 64) * (ALIGN_UP_BY(height, 64) >> 4);
     /* The hardware works in blocks of up to 64 rows: leave that much slack. */
     for (i = 0; i < in->Slots && NT_SUCCESS(status); ++i) {
-        status = Allocate(&session->Slot[i].Luma, luma + (SIZE_T)width * 64, MmCached);
-        if (NT_SUCCESS(status)) status = Allocate(&session->Slot[i].Chroma, luma / 2 + (SIZE_T)width * 32, MmCached);
+        status = Allocate(&session->Slot[i].Luma, luma + (SIZE_T)row * 64, MmCached);
+        if (NT_SUCCESS(status)) status = Allocate(&session->Slot[i].Chroma, luma / 2 + (SIZE_T)row * 32, MmCached);
         if (NT_SUCCESS(status)) status = Allocate(&session->Slot[i].Mv, mv, MmWriteCombined);
     }
     if (!NT_SUCCESS(status)) {
@@ -156,6 +166,8 @@ NTSTATUS DecodeSession(DECODER *d, SESSION *session, const PI5HEVC_SESSION_IN *i
     session->Width = width;
     session->Height = height;
     session->Slots = in->Slots;
+    session->Depth = in->BitDepth;
+    session->RowBytes = row;
     return STATUS_SUCCESS;
 }
 
@@ -192,7 +204,7 @@ static BOOLEAN WaitFor(DECODER *d, ULONG bit, unsigned int *microseconds)
     }
 }
 
-static NTSTATUS LoadCommands(DECODER *d, const PI5HEVC_DECODE_IN *in, const ULONG64 *commands)
+static NTSTATUS LoadCommands(DECODER *d, const PI5HEVC_DECODE_IN *in, ULONG depth, const ULONG64 *commands)
 {
     PULONG64 out = (PULONG64)d->Command.Va;
     PI5HEVC_GEOMETRY geometry = { 0 };
@@ -200,6 +212,7 @@ static NTSTATUS LoadCommands(DECODER *d, const PI5HEVC_DECODE_IN *in, const ULON
     ULONG i;
     geometry.width = in->FrameSize & 0xFFFF;
     geometry.height = in->FrameSize >> 16;
+    geometry.depth = depth;
     for (i = 0; i < in->CommandCount; ++i) {
         const ULONG64 command = commands[i]; /* read once: what is checked is what is written */
         ULONG r = (ULONG)command, value = (ULONG)(command >> 32);
@@ -215,7 +228,8 @@ static NTSTATUS LoadCommands(DECODER *d, const PI5HEVC_DECODE_IN *in, const ULON
         out[i] = r | ((ULONG64)value << 32);
     }
     /* The second phase must agree with the first about the picture. */
-    if (!geometry.log2Ctb || (in->Config2 & 0x3FF) != 0x88 || ((in->Config2 >> 10) & 7) != geometry.log2Ctb ||
+    if (!geometry.log2Ctb || (in->Config2 & 0x3FF) != (geometry.depth == 10 ? 0x3AAu : 0x88u) ||
+        ((in->Config2 >> 10) & 7) != geometry.log2Ctb ||
         in->HeightInCtbs != (geometry.height + (1u << geometry.log2Ctb) - 1) >> geometry.log2Ctb)
         return STATUS_INVALID_PARAMETER;
     return STATUS_SUCCESS;
@@ -279,7 +293,7 @@ static NTSTATUS Phase2(DECODER *d, SESSION *session, const PI5HEVC_DECODE_IN *in
 {
     SLOT *current = &session->Slot[in->DstSlot];
     SIZE_T lumaStride = (SIZE_T)session->Height * 128, chromaStride = lumaStride / 2;
-    SIZE_T mvStride = session->Width; /* a multiple of 128, so of 64 too */
+    SIZE_T mvStride = ALIGN_UP_BY(session->Width, 64);
     ULONG64 col = 0;
     ULONG i;
 
@@ -353,7 +367,7 @@ NTSTATUS DecodeFrame(DECODER *d, SESSION *session, const VOID *input, SIZE_T len
         if (header.RefSlot[i] >= session->Slots) return STATUS_INVALID_PARAMETER;
 
     commands = (const ULONG64 *)((const UCHAR *)input + sizeof(header));
-    status = LoadCommands(d, &header, commands);
+    status = LoadCommands(d, &header, session->Depth, commands);
     if (!NT_SUCCESS(status)) return status;
     RtlCopyMemory(d->Bits.Va, commands + header.CommandCount, header.BitstreamBytes);
     session->Slot[header.DstSlot].Valid = FALSE;
@@ -371,7 +385,7 @@ static BOOLEAN Readable(const DECODER *d, const SESSION *session, ULONG slot)
 
 NTSTATUS DecodeRead(DECODER *d, SESSION *session, ULONG slot, PUCHAR output, SIZE_T length)
 {
-    SIZE_T luma = (SIZE_T)session->Width * session->Height;
+    SIZE_T luma = (SIZE_T)session->RowBytes * session->Height;
     if (!Readable(d, session, slot)) return STATUS_INVALID_DEVICE_STATE;
     if (length != luma + luma / 2) return STATUS_INVALID_BUFFER_SIZE;
     DropLines(session->Slot[slot].Luma.Va, luma);
@@ -401,12 +415,53 @@ static VOID Linear(PUCHAR out, SIZE_T stride, const UCHAR *in, SIZE_T columnRows
     }
 }
 
+/*
+ * The same for 10-bit pictures, three samples to a word and 96 to a row of a column, out to
+ * P010 (10 bits at the top of 16) or cut down to 8 bits.
+ */
+static VOID Linear10(PUCHAR out, SIZE_T stride, const UCHAR *in, SIZE_T columnRows,
+                     ULONG left, ULONG top, ULONG width, ULONG rows, ULONG depth)
+{
+    ULONG x, y, i, run;
+    for (x = 0; x < width; x += run) {
+        ULONG from = left + x, skip = from % 96;
+        const UCHAR *source = in + (SIZE_T)(from / 96) * columnRows * 128 + (SIZE_T)top * 128;
+        PUCHAR to = out + (SIZE_T)x * (depth > 8 ? 2 : 1);
+        run = 96 - skip;
+        if (run > width - x) run = width - x;
+        DropLines(source, (SIZE_T)rows * 128);
+        for (y = 0; y < rows; ++y, source += 128, to += stride) {
+            const ULONG *word = (const ULONG *)source;
+            if (depth > 8) {
+                USHORT sample[96];
+                for (i = 0; i < 32; ++i) {
+                    const ULONG v = word[i];
+                    sample[3 * i] = (USHORT)((v << 6) & 0xFFC0);
+                    sample[3 * i + 1] = (USHORT)((v >> 4) & 0xFFC0);
+                    sample[3 * i + 2] = (USHORT)((v >> 14) & 0xFFC0);
+                }
+                RtlCopyMemory(to, sample + skip, (SIZE_T)run * 2);
+            } else {
+                UCHAR sample[96];
+                for (i = 0; i < 32; ++i) {
+                    const ULONG v = word[i];
+                    sample[3 * i] = (UCHAR)(v >> 2);
+                    sample[3 * i + 1] = (UCHAR)(v >> 12);
+                    sample[3 * i + 2] = (UCHAR)(v >> 22);
+                }
+                RtlCopyMemory(to, sample + skip, run);
+            }
+        }
+    }
+}
+
 /* A band of the picture, luma and chroma, so that several cores can copy at once. */
 typedef struct STRIPE {
     KEVENT Done;
     PIO_WORKITEM Item;
     const SLOT *Slot;
     SIZE_T ColumnRows;
+    ULONG SourceDepth;
     PI5HEVC_NV12_IN In;
     PUCHAR Output;
     ULONG First, Rows; /* even */
@@ -414,10 +469,19 @@ typedef struct STRIPE {
 
 static VOID CopyStripe(STRIPE *s)
 {
-    Linear(s->Output + (SIZE_T)s->First * s->In.Stride, s->In.Stride, s->Slot->Luma.Va, s->ColumnRows,
-           s->In.Left, s->In.Top + s->First, s->In.Width, s->Rows);
-    Linear(s->Output + (SIZE_T)(s->In.Height + s->First / 2) * s->In.Stride, s->In.Stride, s->Slot->Chroma.Va,
-           s->ColumnRows / 2, s->In.Left, (s->In.Top + s->First) / 2, s->In.Width, s->Rows / 2);
+    PUCHAR luma = s->Output + (SIZE_T)s->First * s->In.Stride;
+    PUCHAR chroma = s->Output + (SIZE_T)(s->In.Height + s->First / 2) * s->In.Stride;
+    ULONG top = s->In.Top + s->First;
+    if (s->SourceDepth == 8) {
+        Linear(luma, s->In.Stride, s->Slot->Luma.Va, s->ColumnRows, s->In.Left, top, s->In.Width, s->Rows);
+        Linear(chroma, s->In.Stride, s->Slot->Chroma.Va, s->ColumnRows / 2, s->In.Left, top / 2,
+               s->In.Width, s->Rows / 2);
+    } else {
+        Linear10(luma, s->In.Stride, s->Slot->Luma.Va, s->ColumnRows, s->In.Left, top, s->In.Width, s->Rows,
+                 s->In.Depth);
+        Linear10(chroma, s->In.Stride, s->Slot->Chroma.Va, s->ColumnRows / 2, s->In.Left, top / 2,
+                 s->In.Width, s->Rows / 2, s->In.Depth);
+    }
 }
 
 static IO_WORKITEM_ROUTINE StripeWork;
@@ -440,7 +504,8 @@ NTSTATUS DecodeReadNv12(DECODER *d, SESSION *session, const PI5HEVC_NV12_IN *in,
     if ((in->Left | in->Top | in->Width | in->Height) & 1) return STATUS_INVALID_PARAMETER;
     if (in->Width == 0 || in->Width > session->Width || in->Left > session->Width - in->Width ||
         in->Height == 0 || in->Height > session->Height || in->Top > session->Height - in->Height ||
-        in->Stride < in->Width || in->Stride > 4 * PI5HEVC_MAX_WIDTH ||
+        (in->Depth != 8 && (in->Depth != 10 || session->Depth != 10)) ||
+        in->Stride < in->Width * (in->Depth > 8 ? 2u : 1u) || in->Stride > 8 * PI5HEVC_MAX_WIDTH ||
         length < (SIZE_T)in->Stride * (in->Height + in->Height / 2))
         return STATUS_INVALID_PARAMETER;
 
@@ -449,6 +514,7 @@ NTSTATUS DecodeReadNv12(DECODER *d, SESSION *session, const PI5HEVC_NV12_IN *in,
         STRIPE *s = &stripe[i];
         s->Slot = &session->Slot[in->Slot];
         s->ColumnRows = session->Height;
+        s->SourceDepth = session->Depth;
         s->In = *in;
         s->Output = output;
         s->First = i * step;

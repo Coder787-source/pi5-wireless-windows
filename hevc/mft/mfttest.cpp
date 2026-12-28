@@ -26,6 +26,7 @@ static void Check(HRESULT hr, const char *what)
 
 static std::vector<std::string> expected;
 static unsigned int shown, matched;
+static bool deep; /* P010 pictures, checked as 10-bit planar */
 
 static std::string Md5(const std::vector<BYTE> &data)
 {
@@ -60,13 +61,25 @@ static void Picture(IMFSample *sample, UINT32 w, UINT32 h)
     Check(sample->ConvertToContiguousBuffer(&buffer), "contiguous buffer");
     Check(buffer->Lock(&data, nullptr, &bytes), "lock");
     /* Decoders may pad the height; chroma follows the padded luma. */
-    const UINT32 rows = (UINT32)(bytes / w * 2 / 3);
-    std::vector<BYTE> planar(w * h * 3 / 2);
-    memcpy(planar.data(), data, (size_t)w * h);
-    const BYTE *chroma = data + (size_t)w * (rows >= h ? rows : h);
-    for (UINT32 i = 0; i < w * h / 4; ++i) {
-        planar[w * h + i] = chroma[2 * i];
-        planar[w * h + w * h / 4 + i] = chroma[2 * i + 1];
+    const size_t line = (size_t)w * (deep ? 2 : 1);
+    const UINT32 rows = (UINT32)(bytes / line * 2 / 3);
+    std::vector<BYTE> planar(line * h * 3 / 2);
+    memcpy(planar.data(), data, line * h);
+    const BYTE *chroma = data + line * (rows >= h ? rows : h);
+    const size_t samples = (size_t)w * h, quarter = samples / 4;
+    if (deep) {
+        unsigned short *to = (unsigned short *)planar.data();
+        const unsigned short *from = (const unsigned short *)chroma;
+        for (size_t i = 0; i < samples; ++i) to[i] >>= 6;
+        for (size_t i = 0; i < quarter; ++i) {
+            to[samples + i] = (unsigned short)(from[2 * i] >> 6);
+            to[samples + quarter + i] = (unsigned short)(from[2 * i + 1] >> 6);
+        }
+    } else {
+        for (size_t i = 0; i < quarter; ++i) {
+            planar[samples + i] = chroma[2 * i];
+            planar[samples + quarter + i] = chroma[2 * i + 1];
+        }
     }
     buffer->Unlock();
     buffer->Release();
@@ -77,6 +90,9 @@ static void Picture(IMFSample *sample, UINT32 w, UINT32 h)
 
 static void Size(IMFMediaType *type, UINT32 *w, UINT32 *h)
 {
+    GUID subtype = {};
+    type->GetGUID(MF_MT_SUBTYPE, &subtype);
+    if (subtype == MFVideoFormat_P010) deep = true;
     Check(MFGetAttributeSize(type, MF_MT_FRAME_SIZE, w, h), "frame size");
 }
 

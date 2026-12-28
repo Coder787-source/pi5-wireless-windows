@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0
 // A Media Foundation video decoder for H.265 that runs on the Pi 5's HEVC hardware, so that
-// Windows' own video pipeline can use it. 8-bit Main profile up to 4096x2304; anything else
+// Windows' own video pipeline can use it. Main and Main 10 (8 and 10 bits, 4:2:0) up to
+// 4096x4096, giving NV12, or P010 for 10-bit streams; anything else
 // is refused when the types are negotiated, so that another decoder is chosen instead.
 #include <windows.h>
 #include <winioctl.h>
@@ -51,7 +52,7 @@ static HANDLE OpenDevice()
 
 struct Frame {
     IMFSample *sample;
-    UINT32 width, height;
+    UINT32 width, height, depth;
     Frame *next;
 };
 
@@ -112,7 +113,7 @@ public:
         memset(info, 0, sizeof(*info));
         info->dwFlags = MFT_OUTPUT_STREAM_WHOLE_SAMPLES | MFT_OUTPUT_STREAM_SINGLE_SAMPLE_PER_BUFFER |
                         MFT_OUTPUT_STREAM_FIXED_SAMPLE_SIZE | MFT_OUTPUT_STREAM_PROVIDES_SAMPLES;
-        info->cbSize = width * height * 3 / 2;
+        info->cbSize = PictureBytes();
         return S_OK;
     }
     STDMETHODIMP GetAttributes(IMFAttributes **) override { return E_NOTIMPL; }
@@ -155,7 +156,8 @@ public:
         UINT8 *header = nullptr;
         UINT32 headerBytes = 0;
         type->GetAllocatedBlob(MF_MT_MPEG_SEQUENCE_HEADER, &header, &headerBytes);
-        HRESULT hr = Supported(header, headerBytes) ? S_OK : MF_E_INVALIDMEDIATYPE;
+        UINT32 depth = MFGetAttributeUINT32(type, MF_MT_VIDEO_PROFILE, 0) == 2 ? 10 : 8; /* Main 10 */
+        HRESULT hr = Supported(header, headerBytes, &depth) ? S_OK : MF_E_INVALIDMEDIATYPE;
         if (SUCCEEDED(hr)) {
             const HANDLE probe = OpenDevice(); /* no driver, no decoder */
             if (probe == INVALID_HANDLE_VALUE) hr = MF_E_INVALIDMEDIATYPE;
@@ -165,6 +167,8 @@ public:
             Reset();
             width = w;
             height = h;
+            streamDepth = depth;
+            outputDepth = 8;
             hr = MFCreateMediaType(&inputType);
             if (SUCCEEDED(hr)) hr = type->CopyAllItems(inputType);
             if (SUCCEEDED(hr)) {
@@ -183,8 +187,9 @@ public:
         if (!out) return E_POINTER;
         Lock hold(lock);
         if (!inputType) return MF_E_TRANSFORM_TYPE_NOT_SET;
-        if (index) return MF_E_NO_MORE_TYPES;
-        return MakeOutputType(out);
+        /* 10-bit streams are best given as they are; NV12 is for whoever cannot take that. */
+        if (index >= (streamDepth > 8 ? 2u : 1u)) return MF_E_NO_MORE_TYPES;
+        return MakeOutputType(streamDepth > 8 && !index ? 10 : 8, out);
     }
 
     STDMETHODIMP SetOutputType(DWORD id, IMFMediaType *type, DWORD flags) override
@@ -199,12 +204,14 @@ public:
         GUID major = {}, subtype = {};
         UINT32 w = 0, h = 0;
         if (FAILED(type->GetGUID(MF_MT_MAJOR_TYPE, &major)) || major != MFMediaType_Video ||
-            FAILED(type->GetGUID(MF_MT_SUBTYPE, &subtype)) || subtype != MFVideoFormat_NV12 ||
+            FAILED(type->GetGUID(MF_MT_SUBTYPE, &subtype)) ||
+            (subtype != MFVideoFormat_NV12 && !(subtype == MFVideoFormat_P010 && streamDepth > 8)) ||
             FAILED(MFGetAttributeSize(type, MF_MT_FRAME_SIZE, &w, &h)) || w != width || h != height)
             return MF_E_INVALIDMEDIATYPE;
         if (flags & MFT_SET_TYPE_TEST_ONLY) return S_OK;
         DropOutput();
-        const HRESULT hr = MakeOutputType(&outputType);
+        outputDepth = subtype == MFVideoFormat_P010 ? 10 : 8;
+        const HRESULT hr = MakeOutputType(outputDepth, &outputType);
         if (SUCCEEDED(hr)) Recycle();
         return hr;
     }
@@ -286,10 +293,11 @@ public:
         if (flags || count != 1 || !output || !status) return E_INVALIDARG;
         Lock hold(lock);
         *status = 0;
-        if (first && (first->width != width || first->height != height)) {
-            /* The stream is not the size the container said, or has changed size. */
+        if (first && (first->width != width || first->height != height || first->depth != outputDepth)) {
+            /* The stream is not what the container said, or has changed. */
             width = first->width;
             height = first->height;
+            outputDepth = first->depth;
             output->dwStatus = MFT_OUTPUT_DATA_BUFFER_FORMAT_CHANGE;
             DropOutput();
             return MF_E_TRANSFORM_STREAM_CHANGE;
@@ -379,7 +387,7 @@ private:
     }
 
     /* Refuse what the hardware path cannot do while another decoder can still be chosen. */
-    static bool Supported(const UINT8 *data, size_t size)
+    static bool Supported(const UINT8 *data, size_t size, UINT32 *depth)
     {
         if (!data) return true;
         H265_PARAMETERS *parameters = static_cast<H265_PARAMETERS *>(calloc(1, sizeof(H265_PARAMETERS)));
@@ -391,7 +399,11 @@ private:
             while (end + 3 <= size && !(!data[end] && !data[end + 1] && data[end + 2] == 1)) ++end;
             if (end + 3 > size) end = size;
             const UINT8 *nal = data + i + 3;
-            if (((nal[0] >> 1) & 63) == 33 && h265_parse_sps(parameters, nal, end - i - 3)) ok = false;
+            if (((nal[0] >> 1) & 63) != 33) continue;
+            if (h265_parse_sps(parameters, nal, end - i - 3)) ok = false;
+            else
+                for (unsigned int k = 0; k < H265_MAX_SPS; ++k)
+                    if (parameters->sps[k].valid) *depth = parameters->sps[k].c.bit_depth_luma_minus8 + 8u;
         }
         free(parameters);
         return ok;
@@ -400,7 +412,7 @@ private:
     static int OnFormat(void *context, const H265_FORMAT *f)
     {
         Decoder *d = static_cast<Decoder *>(context);
-        PI5HEVC_SESSION_IN session = { f->width, f->height, f->slots };
+        PI5HEVC_SESSION_IN session = { f->width, f->height, f->slots, f->bit_depth };
         DWORD returned;
         const LONGLONG from = Now();
         if (!DeviceIoControl(d->device, IOCTL_PI5HEVC_SESSION, &session, sizeof(session), nullptr, 0,
@@ -409,6 +421,7 @@ private:
             return -1;
         }
         d->format = *f;
+        d->streamDepth = f->bit_depth;
         d->spentSetup += Now() - from;
         return 0;
     }
@@ -433,6 +446,7 @@ private:
     {
         Decoder *d = static_cast<Decoder *>(context);
         const UINT32 w = d->format.picture_width, h = d->format.picture_height;
+        const UINT32 depth = d->format.bit_depth > 8 && d->outputDepth > 8 ? 10 : 8;
         IMFMediaBuffer *buffer = nullptr;
         IMF2DBuffer *flat = nullptr;
         IMFSample *sample = nullptr;
@@ -444,10 +458,12 @@ private:
         const LONGLONG from = Now();
         LONGLONG reading = 0;
         HRESULT hr = S_OK;
-        if (d->allocator && w == d->width && h == d->height && SUCCEEDED(d->allocator->AllocateSample(&sample)))
+        if (d->allocator && w == d->width && h == d->height && depth == d->outputDepth &&
+            SUCCEEDED(d->allocator->AllocateSample(&sample)))
             hr = sample->GetBufferByIndex(0, &buffer);
         else { /* none free, or a size that is not negotiated yet */
-            hr = MFCreate2DMediaBuffer(w, h, MFVideoFormat_NV12.Data1, FALSE, &buffer);
+            hr = MFCreate2DMediaBuffer(w, h, depth > 8 ? MFVideoFormat_P010.Data1 : MFVideoFormat_NV12.Data1,
+                                       FALSE, &buffer);
             if (SUCCEEDED(hr)) hr = MFCreateSample(&sample);
             if (SUCCEEDED(hr)) hr = sample->AddBuffer(buffer);
         }
@@ -455,7 +471,7 @@ private:
         if (SUCCEEDED(hr)) hr = flat->GetContiguousLength(&bytes);
         if (SUCCEEDED(hr)) hr = flat->Lock2D(&data, &pitch);
         if (SUCCEEDED(hr)) {
-            PI5HEVC_NV12_IN read = { slot, (unsigned int)pitch, d->format.left, d->format.top, w, h };
+            PI5HEVC_NV12_IN read = { slot, (unsigned int)pitch, d->format.left, d->format.top, w, h, depth };
             reading = Now();
             const BOOL ok = pitch > 0 &&
                 DeviceIoControl(d->device, IOCTL_PI5HEVC_READ_NV12, &read, sizeof(read), data,
@@ -471,7 +487,7 @@ private:
         if (SUCCEEDED(hr)) hr = sample->SetSampleTime(time);
         if (SUCCEEDED(hr) && d->duration) hr = sample->SetSampleDuration(d->duration);
         if (SUCCEEDED(hr)) {
-            Frame *frame = new (std::nothrow) Frame{ sample, w, h, nullptr };
+            Frame *frame = new (std::nothrow) Frame{ sample, w, h, depth, nullptr };
             if (frame) {
                 if (d->last) d->last->next = frame;
                 else d->first = frame;
@@ -487,25 +503,41 @@ private:
         return result;
     }
 
-    HRESULT MakeOutputType(IMFMediaType **out)
+    UINT32 PictureBytes() const { return width * height * 3 / 2 * (outputDepth > 8 ? 2 : 1); }
+
+    HRESULT MakeOutputType(UINT32 depth, IMFMediaType **out)
     {
+        /* How the colours are meant, HDR included, goes through as the container described it. */
+        static const GUID *const colour[] = {
+            &MF_MT_VIDEO_PRIMARIES, &MF_MT_TRANSFER_FUNCTION, &MF_MT_YUV_MATRIX, &MF_MT_VIDEO_NOMINAL_RANGE,
+            &MF_MT_VIDEO_CHROMA_SITING, &MF_MT_VIDEO_LIGHTING, &MF_MT_MAX_LUMINANCE_LEVEL,
+            &MF_MT_MAX_FRAME_AVERAGE_LUMINANCE_LEVEL, &MF_MT_MAX_MASTERING_LUMINANCE,
+            &MF_MT_MIN_MASTERING_LUMINANCE, &MF_MT_CUSTOM_VIDEO_PRIMARIES, &MF_MT_VIDEO_ROTATION
+        };
         IMFMediaType *type = nullptr;
         UINT32 numerator = 0, denominator = 0;
         HRESULT hr = MFCreateMediaType(&type);
         if (SUCCEEDED(hr)) hr = type->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Video);
-        if (SUCCEEDED(hr)) hr = type->SetGUID(MF_MT_SUBTYPE, MFVideoFormat_NV12);
+        if (SUCCEEDED(hr)) hr = type->SetGUID(MF_MT_SUBTYPE, depth > 8 ? MFVideoFormat_P010 : MFVideoFormat_NV12);
         if (SUCCEEDED(hr)) hr = MFSetAttributeSize(type, MF_MT_FRAME_SIZE, width, height);
         if (SUCCEEDED(hr)) hr = type->SetUINT32(MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive);
         if (SUCCEEDED(hr)) hr = type->SetUINT32(MF_MT_ALL_SAMPLES_INDEPENDENT, TRUE);
         if (SUCCEEDED(hr)) hr = type->SetUINT32(MF_MT_FIXED_SIZE_SAMPLES, TRUE);
-        if (SUCCEEDED(hr)) hr = type->SetUINT32(MF_MT_SAMPLE_SIZE, width * height * 3 / 2);
-        if (SUCCEEDED(hr)) hr = type->SetUINT32(MF_MT_DEFAULT_STRIDE, width);
+        if (SUCCEEDED(hr)) hr = type->SetUINT32(MF_MT_SAMPLE_SIZE, width * height * 3 / 2 * (depth > 8 ? 2 : 1));
+        if (SUCCEEDED(hr)) hr = type->SetUINT32(MF_MT_DEFAULT_STRIDE, width * (depth > 8 ? 2 : 1));
         if (SUCCEEDED(hr) && inputType &&
             SUCCEEDED(MFGetAttributeRatio(inputType, MF_MT_FRAME_RATE, &numerator, &denominator)))
             hr = MFSetAttributeRatio(type, MF_MT_FRAME_RATE, numerator, denominator);
         if (SUCCEEDED(hr) && inputType &&
             SUCCEEDED(MFGetAttributeRatio(inputType, MF_MT_PIXEL_ASPECT_RATIO, &numerator, &denominator)))
             hr = MFSetAttributeRatio(type, MF_MT_PIXEL_ASPECT_RATIO, numerator, denominator);
+        for (const GUID *key : colour) {
+            PROPVARIANT value;
+            PropVariantInit(&value);
+            if (SUCCEEDED(hr) && inputType && SUCCEEDED(inputType->GetItem(*key, &value)))
+                hr = type->SetItem(*key, value);
+            PropVariantClear(&value);
+        }
         if (FAILED(hr)) ::Release(type);
         *out = type;
         return hr;
@@ -532,6 +564,7 @@ private:
     UINT8 *sequence = nullptr;
     UINT32 sequenceBytes = 0;
     UINT32 width = 0, height = 0;
+    UINT32 streamDepth = 8, outputDepth = 8;
     HANDLE device = INVALID_HANDLE_VALUE;
     H265DEC *decoder = nullptr;
     H265_FORMAT format = {};
@@ -606,9 +639,10 @@ STDAPI DllRegisterServer()
     if (error) return HRESULT_FROM_WIN32(error);
     MFT_REGISTER_TYPE_INFO input[2] = { { MFMediaType_Video, MFVideoFormat_HEVC },
                                         { MFMediaType_Video, MFVideoFormat_HEVC_ES } };
-    MFT_REGISTER_TYPE_INFO output = { MFMediaType_Video, MFVideoFormat_NV12 };
+    MFT_REGISTER_TYPE_INFO output[2] = { { MFMediaType_Video, MFVideoFormat_NV12 },
+                                         { MFMediaType_Video, MFVideoFormat_P010 } };
     return MFTRegister(CLSID_Pi5HevcDecoder, MFT_CATEGORY_VIDEO_DECODER, const_cast<LPWSTR>(FriendlyName),
-                       MFT_ENUM_FLAG_SYNCMFT, 2, input, 1, &output, nullptr);
+                       MFT_ENUM_FLAG_SYNCMFT, 2, input, 2, output, nullptr);
 }
 
 STDAPI DllUnregisterServer()

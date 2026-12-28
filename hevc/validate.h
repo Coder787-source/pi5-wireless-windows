@@ -8,6 +8,7 @@
 typedef struct PI5HEVC_GEOMETRY {
     unsigned int width, height; /* of the picture, in pixels */
     unsigned int log2Ctb;       /* 0 until the first sequence register */
+    unsigned int depth;         /* 10, or 8 (also when 0): what the buffers were made for */
 } PI5HEVC_GEOMETRY;
 
 static __inline int Pi5HevcPosition(const PI5HEVC_GEOMETRY *g, unsigned int x, unsigned int y)
@@ -25,7 +26,7 @@ static __inline int Pi5HevcRegisterOk(PI5HEVC_GEOMETRY *g, unsigned int r, unsig
     switch (r) {
     case 0: { /* SPS0: block sizes and bit depths */
         const unsigned int log2Ctb = (value >> 4) & 15;
-        if (log2Ctb < 4 || log2Ctb > 6 || (value & 15) > log2Ctb || ((value >> 16) & 0xFF) != 0x88) return 0;
+        if (log2Ctb < 4 || log2Ctb > 6 || (value & 15) > log2Ctb || ((value >> 16) & 0xFF) != (g->depth == 10 ? 0xAAu : 0x88u)) return 0;
         if (g->log2Ctb && g->log2Ctb != log2Ctb) return 0;
         g->log2Ctb = log2Ctb;
         return 1;

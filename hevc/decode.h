@@ -20,6 +20,8 @@ typedef struct DECODER {
 typedef struct SESSION {
     ULONG Width, Height; /* 0: none */
     ULONG Slots;         /* the first this many have buffers */
+    ULONG Depth;         /* 8 or 10 bits */
+    ULONG RowBytes;      /* 128 for each column */
     SLOT Slot[PI5HEVC_SLOTS];
 } SESSION;
 

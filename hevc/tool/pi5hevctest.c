@@ -50,6 +50,7 @@ static int Run(HANDLE device, const char *path)
     session.Width = header.Width;
     session.Height = header.Height;
     session.Slots = PI5HEVC_SLOTS;
+    session.BitDepth = 8;
     if (!DeviceIoControl(device, IOCTL_PI5HEVC_SESSION, &session, sizeof(session), NULL, 0, &returned, NULL)) {
         printf("%s: session failed, error %lu\n", path, GetLastError());
         fclose(file);

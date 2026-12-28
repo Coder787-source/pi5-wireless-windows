@@ -42,14 +42,15 @@ static int OnFormat(void *context, const H265_FORMAT *f)
         session.Width = f->width;
         session.Height = f->height;
         session.Slots = f->slots;
+        session.BitDepth = f->bit_depth;
         if (!DeviceIoControl(t->device, IOCTL_PI5HEVC_SESSION, &session, sizeof(session), NULL, 0, &returned, NULL)) {
             printf("session failed, error %lu\n", GetLastError());
             return -1;
         }
         free(t->nv12);
         free(t->i420);
-        t->nv12 = malloc((size_t)f->picture_width * f->picture_height * 3 / 2);
-        t->i420 = malloc((size_t)f->picture_width * f->picture_height * 3 / 2);
+        t->nv12 = malloc((size_t)f->picture_width * f->picture_height * 3 / 2 * (f->bit_depth > 8 ? 2 : 1));
+        t->i420 = malloc((size_t)f->picture_width * f->picture_height * 3 / 2 * (f->bit_depth > 8 ? 2 : 1));
         if (!t->nv12 || !t->i420) return -1;
     }
 #endif
@@ -65,13 +66,14 @@ static int OnDecode(void *context, const void *job, size_t bytes)
     unsigned int i;
     geometry.width = in->FrameSize & 0xFFFF;
     geometry.height = in->FrameSize >> 16;
+    geometry.depth = t->format.bit_depth;
     for (i = 0; i < in->CommandCount; ++i)
         if (!Pi5HevcRegisterOk(&geometry, (unsigned int)commands[i], (unsigned int)(commands[i] >> 32))) {
             printf("picture %u: the driver would refuse register %u = 0x%x\n", t->jobs,
                    (unsigned int)commands[i], (unsigned int)(commands[i] >> 32));
             return -1;
         }
-    if ((in->Config2 & 0x3FF) != 0x88 || ((in->Config2 >> 10) & 7) != geometry.log2Ctb ||
+    if ((in->Config2 & 0x3FF) != (geometry.depth == 10 ? 0x3AAu : 0x88u) || ((in->Config2 >> 10) & 7) != geometry.log2Ctb ||
         in->HeightInCtbs != (geometry.height + (1u << geometry.log2Ctb) - 1) >> geometry.log2Ctb) {
         printf("picture %u: the driver would refuse the second phase's settings\n", t->jobs);
         return -1;
@@ -146,14 +148,16 @@ static int OnOutput(void *context, unsigned int slot, long long time)
 #ifdef _WIN32
     if (t->device) {
         const unsigned int w = t->format.picture_width, h = t->format.picture_height;
-        const size_t bytes = (size_t)w * h * 3 / 2;
+        const unsigned int depth = t->format.bit_depth;
+        const size_t bytes = (size_t)w * h * 3 / 2 * (depth > 8 ? 2 : 1);
         PI5HEVC_NV12_IN read;
         LARGE_INTEGER frequency, start, stop;
         unsigned char md5[16], *cb, *cr;
         size_t i;
         DWORD returned;
         read.Slot = slot;
-        read.Stride = w;
+        read.Stride = w * (depth > 8 ? 2 : 1);
+        read.Depth = depth;
         read.Left = t->format.left;
         read.Top = t->format.top;
         read.Width = w;
@@ -167,14 +171,25 @@ static int OnOutput(void *context, unsigned int slot, long long time)
         }
         QueryPerformanceCounter(&stop);
         t->seconds += (double)(stop.QuadPart - start.QuadPart) / (double)frequency.QuadPart;
-        memcpy(t->i420, t->nv12, (size_t)w * h);
-        cb = t->i420 + (size_t)w * h;
-        cr = cb + (size_t)(w / 2) * (h / 2);
-        for (i = 0; i < (size_t)(w / 2) * (h / 2); ++i) {
-            cb[i] = t->nv12[(size_t)w * h + 2 * i];
-            cr[i] = t->nv12[(size_t)w * h + 2 * i + 1];
+        if (depth > 8) { /* P010 to the planar 10-bit layout: samples in the low bits */
+            const unsigned short *from = (const unsigned short *)t->nv12;
+            unsigned short *luma = (unsigned short *)t->i420, *u_plane = luma + (size_t)w * h;
+            unsigned short *v_plane = u_plane + (size_t)(w / 2) * (h / 2);
+            for (i = 0; i < (size_t)w * h; ++i) luma[i] = (unsigned short)(from[i] >> 6);
+            for (i = 0; i < (size_t)(w / 2) * (h / 2); ++i) {
+                u_plane[i] = (unsigned short)(from[(size_t)w * h + 2 * i] >> 6);
+                v_plane[i] = (unsigned short)(from[(size_t)w * h + 2 * i + 1] >> 6);
+            }
+        } else {
+            memcpy(t->i420, t->nv12, (size_t)w * h);
+            cb = t->i420 + (size_t)w * h;
+            cr = cb + (size_t)(w / 2) * (h / 2);
+            for (i = 0; i < (size_t)(w / 2) * (h / 2); ++i) {
+                cb[i] = t->nv12[(size_t)w * h + 2 * i];
+                cr[i] = t->nv12[(size_t)w * h + 2 * i + 1];
+            }
         }
-        if (t->reference && (size_t)(t->outputs + 1) * bytes <= t->reference_bytes)
+        if (depth == 8 && t->reference && (size_t)(t->outputs + 1) * bytes <= t->reference_bytes)
             Differences(t->i420, t->reference + (size_t)t->outputs * bytes, w, h, t->outputs);
         if (BCryptHash(BCRYPT_MD5_ALG_HANDLE, NULL, 0, t->i420, (ULONG)bytes, md5, sizeof(md5)) == 0 &&
             t->outputs < t->expected_count && memcmp(md5, t->expected[t->outputs], 16) == 0)
