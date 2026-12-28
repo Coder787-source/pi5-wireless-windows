@@ -12,6 +12,8 @@
 typedef uint8_t u8; typedef uint16_t u16; typedef uint32_t u32; typedef uint64_t u64;
 typedef int32_t s32; typedef uint64_t dma_addr_t;
 #define BIT(n) (1U << (n))
+#undef min /* MSVC's stdlib.h has its own */
+#undef max
 #define min(a, b) ((a) < (b) ? (a) : (b))
 #define max(a, b) ((a) > (b) ? (a) : (b))
 #define clamp(v, lo, hi) min(max(v, lo), hi)
