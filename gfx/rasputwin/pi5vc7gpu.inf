@@ -1,0 +1,47 @@
+; SPDX-License-Identifier: BSD-2-Clause-Patent
+[Version]
+Signature="$WINDOWS NT$"
+Class=System
+ClassGuid={4d36e97d-e325-11ce-bfc1-08002be10318}
+Provider=%Provider%
+DriverVer=12/27/2026,0.1.1.0
+CatalogFile=pi5vc7gpu.cat
+PnpLockdown=1
+[Manufacturer]
+%Provider%=Models,NTarm64.10.0...25319
+[Models.NTarm64.10.0...25319]
+%Device%=Install,ACPI\RPI1000
+[SourceDisksNames]
+1=%Device%,,,
+[SourceDisksFiles]
+pi5vc7gpu.sys=1
+[DestinationDirs]
+DriverCopy=13
+[Install.NT]
+CopyFiles=DriverCopy
+[DriverCopy]
+pi5vc7gpu.sys
+[Install.NT.HW]
+AddReg=Affinity
+[Affinity]
+; The same processor and priority as vc7km's own interrupts.
+HKR,"Interrupt Management",,0x00000010
+HKR,"Interrupt Management\Affinity Policy",,0x00000010
+HKR,"Interrupt Management\Affinity Policy","DevicePolicy",0x00010001,4
+HKR,"Interrupt Management\Affinity Policy","AssignmentSetOverride",0x00000001,02,00,00,00,00,00,00,00
+HKR,"Interrupt Management\Affinity Policy","DevicePriority",0x00010001,3
+[Install.NT.Services]
+AddService=pi5vc7gpu,2,Service
+[Service]
+DisplayName=%Device%
+ServiceType=1
+StartType=3
+ErrorControl=1
+ServiceBinary=%13%\pi5vc7gpu.sys
+[Install.NT.Wdf]
+KmdfService=pi5vc7gpu,WdfSection
+[WdfSection]
+KmdfLibraryVersion=1.33
+[Strings]
+Provider="Pi 5 graphics for rpi5-uefi"
+Device="Pi 5 GPU interrupts for RasPutWin graphics"

@@ -25,35 +25,59 @@ edit("drivers/include/rasputwin_hw.h",
 edit("drivers/vc7km/dxgk_entry_m1.c",
      ("    va = MmMapIoSpaceEx(phys, VC7_LEN_HEVC_INTC, PAGE_READWRITE | PAGE_NOCACHE);\n",
       "    va = NULL; /* rpi5-uefi: the decoder's clock is off */\n"),
-     ("    Vc7MmioWrite32(ext, Vc7MmioHevcIntc, 0x00UL, 0);\n", ""))
+     ("    Vc7MmioWrite32(ext, Vc7MmioHevcIntc, 0x00UL, 0);\n", ""),
+     # The GPU is a separate device here; see pi5_gpu.c.
+     ("                if (memIdx < Vc7MmioCount) {\n                    ext->Mmio[memIdx].Phys   = desc->u.Memory.Start;\n"
+      "                    ext->Mmio[memIdx].Length = desc->u.Memory.Length;\n",
+      "                ULONG slot = Pi5MmioSlot((ULONGLONG)desc->u.Memory.Start.QuadPart);\n"
+      "                if (slot < Vc7MmioCount) {\n                    ext->Mmio[slot].Phys   = desc->u.Memory.Start;\n"
+      "                    ext->Mmio[slot].Length = desc->u.Memory.Length;\n"),
+     ("                        &ext->Mmio[memIdx].Virt\n", "                        &ext->Mmio[slot].Virt\n"),
+     ("    ext->MmioMappedCount = memIdx;\n",
+      "    status = Pi5GpuAttach(ext);\n    if (!NT_SUCCESS(status)) {\n        Vc7UnmapAllMmio(ext);\n        return status;\n    }\n"
+      "    memIdx = Vc7MmioCount;\n    ext->MmioMappedCount = memIdx;\n"),
+     ("            if (Ext->DxgkInterface.DxgkCbUnmapMemory != NULL) {\n",
+      "            if (i < Vc7MmioV3dHub && Ext->DxgkInterface.DxgkCbUnmapMemory != NULL) {\n"),
+     ("        ext->Started = FALSE;\n", "        ext->Started = FALSE;\n        Pi5GpuDetach();\n"),
+     ("    ext->Started                  = FALSE;\n", "    ext->Started                  = FALSE;\n    Pi5GpuDetach();\n"),
+     ("#include \"vc7km.h\"\n", "#include \"vc7km.h\"\n\nULONG Pi5MmioSlot(ULONGLONG Address);\n"
+      "NTSTATUS Pi5GpuAttach(PVC7_DEVICE_EXTENSION Ext);\nVOID Pi5GpuDetach(VOID);\n"))
+
+edit("drivers/vc7km/vc7_node0.c",
+     *((f"_Use_decl_annotations_\nBOOLEAN\nVc7Node0Handle{part}Interrupt(\n",
+        f"BOOLEAN Vc7Node0Handle{part}InterruptLocked(PVC7_DEVICE_EXTENSION Ext, PBOOLEAN OutQueueDpc);\n"
+        f"BOOLEAN\nVc7Node0Handle{part}InterruptLocked(\n") for part in ("Core", "Hub")))
+for name in ("pi5_gpu.c", "pi5vc7gpu.h"):
+    shutil.copy(here / name, root / "drivers/vc7km" / name)
 
 edit("drivers/vc7km/vc7km.inf",
+     ("DriverVer   = 12/26/2026,0.3.8.3", "DriverVer   = 12/27/2026,0.3.8.4"),
      ("%Vc7Km.DeviceDesc% = Vc7Km_Install, ACPI\\VEN_BRCM&DEV_2720\n", ""),
      ("Vc7Km_Install, ACPI\\BRCM2720", "Vc7Km_Install, ACPI\\RPI1001"),
      ("%ManufacturerName% = Standard,NTARM64.10.0...16299", "%ManufacturerName% = Standard,NTARM64.10.0...25319"),
      ("[Standard.NTARM64.10.0...16299]", "[Standard.NTARM64.10.0...25319]"),
-     ("vc7umd11.dll = 1,,\n", "vc7umd11.dll = 1,,\npi5vc7res.sys = 1,,\n"),
-     ("[Vc7Km_CopyFiles]\nvc7km.sys\nvc7umd11.dll\n", "[Vc7Km_CopyFiles]\nvc7km.sys\nvc7umd11.dll\npi5vc7res.sys\n"),
+     ("vc7umd11.dll = 1,,\n", "vc7umd11.dll = 1,,\npi5vc7guard.sys = 1,,\n"),
+     ("[Vc7Km_CopyFiles]\nvc7km.sys\nvc7umd11.dll\n", "[Vc7Km_CopyFiles]\nvc7km.sys\nvc7umd11.dll\npi5vc7guard.sys\n"),
      ("AddService = vc7km, 0x00000002, Vc7Km_Service_Inst\n",
       "AddService = vc7km, 0x00000002, Vc7Km_Service_Inst\n"
-      "AddService = pi5vc7res,, Pi5Res_Service_Inst\n\n"
-      "[Pi5Res_Service_Inst]\n"
-      "DisplayName   = %Pi5Res.ServiceDesc%\n"
+      "AddService = pi5vc7guard,, Pi5Guard_Service_Inst\n\n"
+      "[Pi5Guard_Service_Inst]\n"
+      "DisplayName   = %Pi5Guard.ServiceDesc%\n"
       "ServiceType   = 1\nStartType     = 3\nErrorControl  = 1\n"
-      "ServiceBinary = %13%\\pi5vc7res.sys\n\n"
+      "ServiceBinary = %13%\\pi5vc7guard.sys\n\n"
       "[Vc7Km_Install.NTARM64.Filters]\n"
-      "AddFilter = pi5vc7res,, Pi5Res_Filter\n\n"
-      "[Pi5Res_Filter]\nFilterPosition = Lower\n\n"
-      "[Vc7Km_Install.NTARM64.Wdf]\nKmdfService = pi5vc7res, Pi5Res_Wdf\n\n"
-      "[Pi5Res_Wdf]\nKmdfLibraryVersion = 1.33\n"),
+      "AddFilter = pi5vc7guard,, Pi5Guard_Filter\n\n"
+      "[Pi5Guard_Filter]\nFilterPosition = Lower\n\n"
+      "[Vc7Km_Install.NTARM64.Wdf]\nKmdfService = pi5vc7guard, Pi5Guard_Wdf\n\n"
+      "[Pi5Guard_Wdf]\nKmdfLibraryVersion = 1.33\n"),
      ('ManufacturerName = "RasPutWin Project"', 'ManufacturerName = "RasPutWin Project, adapted for rpi5-uefi"'),
-     ('Vc7Km.ServiceDesc = ', 'Pi5Res.ServiceDesc = "Pi 5 graphics resource layout"\nVc7Km.ServiceDesc = '))
+     ('Vc7Km.ServiceDesc = ', 'Pi5Guard.ServiceDesc = "Pi 5 graphics start guard"\nVc7Km.ServiceDesc = '))
 
 edit("tools/windows/build_vc7_gpu.ps1",
      ('$signFiles = @("$OutDir\\$DriverName.sys")\n',
-      '$signFiles = @("$OutDir\\$DriverName.sys", "$OutDir\\pi5vc7res.sys")\n'),
+      '$signFiles = @("$OutDir\\$DriverName.sys", "$OutDir\\pi5vc7guard.sys")\n'),
      ('Write-Host "=== [3/4] Running InfVerif & Inf2Cat ===" -ForegroundColor Cyan\n',
-      'Copy-Item $env:PI5_RES_SYS (Join-Path $OutDir "pi5vc7res.sys") -Force\n'
+      'Copy-Item $env:PI5_GUARD_SYS (Join-Path $OutDir "pi5vc7guard.sys") -Force\n'
       'Write-Host "=== [3/4] Running InfVerif & Inf2Cat ===" -ForegroundColor Cyan\n'))
 
 # These are not RasPutWin's builds, so they must not carry its certificate name.

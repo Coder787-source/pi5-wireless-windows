@@ -63,27 +63,36 @@ jobs:
             C:\RasPutWin_deps\build_mesa_arm64\gen
             C:\RasPutWin_deps\build_mesa_arm64\win_compat
           key: vc7-deps-${{ env.RASPUTWIN_COMMIT }}
-      - name: Resource filter
+      - name: Helper drivers
         run: |
           . .\rw\tools\windows\Resolve-BuildToolchain.ps1
           $t = Resolve-RasPutWinToolchain -RequireWdk -RequireSpectre
-          New-Item res -ItemType Directory -Force | Out-Null
-          & $t.ClExe /nologo /c /W4 /WX /wd4201 /wd4214 /wd4324 /Qspectre /O2 /Oi /Gy /GF /Gs4096 /kernel /Zl `
-            /D_ARM64_ /DARM64 /D_WIN64 /D_UNICODE /DUNICODE /DKMDF_VERSION_MAJOR=1 /DKMDF_VERSION_MINOR=33 /DNTDDI_VERSION=0x0A000010 `
-            /external:anglebrackets /external:W0 "/external:I$($t.MsvcRoot)\include" "/external:I$($t.KitInc)\km" `
-            "/external:I$($t.KitInc)\shared" "/external:I$($t.KitInc)\ucrt" "/external:I$($t.KitInc)\km\crt" "/external:I$($t.WdfInc)" `
-            /Fores\pi5vc7res.obj gfx\rasputwin\pi5vc7res.c
-          if ($LASTEXITCODE) { throw 'compile failed' }
-          & $t.LinkExe /NOLOGO /DRIVER /NODEFAULTLIB /SUBSYSTEM:NATIVE,10.00 /MACHINE:ARM64 /ENTRY:FxDriverEntry `
-            "/LIBPATH:$($t.KitLib)\km\arm64" "/LIBPATH:$($t.WdfLib)" "/LIBPATH:$($t.MsvcRoot)\lib\spectre\arm64" "/LIBPATH:$($t.MsvcRoot)\lib\arm64" `
-            ntoskrnl.lib hal.lib wdfldr.lib wdfdriverentry.lib BufferOverflowFastFailK.lib libcntpr.lib /OUT:res\pi5vc7res.sys res\pi5vc7res.obj
-          if ($LASTEXITCODE) { throw 'link failed' }
-          "PI5_RES_SYS=$PWD\res\pi5vc7res.sys" >> $env:GITHUB_ENV
+          New-Item res, out\pi5vc7gpu -ItemType Directory -Force | Out-Null
+          foreach ($n in 'pi5vc7guard', 'pi5vc7gpu') {
+            & $t.ClExe /nologo /c /W4 /WX /wd4201 /wd4214 /wd4324 /Qspectre /O2 /Oi /Gy /GF /Gs4096 /kernel /Zl `
+              /D_ARM64_ /DARM64 /D_WIN64 /D_UNICODE /DUNICODE /DKMDF_VERSION_MAJOR=1 /DKMDF_VERSION_MINOR=33 /DNTDDI_VERSION=0x0A000010 `
+              /external:anglebrackets /external:W0 "/external:I$($t.MsvcRoot)\include" "/external:I$($t.KitInc)\km" `
+              "/external:I$($t.KitInc)\shared" "/external:I$($t.KitInc)\ucrt" "/external:I$($t.KitInc)\km\crt" "/external:I$($t.WdfInc)" `
+              "/Fores\$n.obj" "gfx\rasputwin\$n.c"
+            if ($LASTEXITCODE) { throw "$n did not compile" }
+            & $t.LinkExe /NOLOGO /DRIVER /NODEFAULTLIB /SUBSYSTEM:NATIVE,10.00 /MACHINE:ARM64 /ENTRY:FxDriverEntry `
+              "/LIBPATH:$($t.KitLib)\km\arm64" "/LIBPATH:$($t.WdfLib)" "/LIBPATH:$($t.MsvcRoot)\lib\spectre\arm64" "/LIBPATH:$($t.MsvcRoot)\lib\arm64" `
+              ntoskrnl.lib hal.lib wdfldr.lib wdfdriverentry.lib BufferOverflowFastFailK.lib libcntpr.lib "/OUT:res\$n.sys" "res\$n.obj"
+            if ($LASTEXITCODE) { throw "$n did not link" }
+          }
+          "PI5_GUARD_SYS=$PWD\res\pi5vc7guard.sys" >> $env:GITHUB_ENV
+          powershell -NoProfile -ExecutionPolicy Bypass -File .\rw\tools\windows\New-DriverSigningCert.ps1 -InstallLocalTrust
+          if ($LASTEXITCODE) { throw 'certificate failed' }
+          $cert = Get-ChildItem Cert:\LocalMachine\My | Where-Object Subject -eq 'CN=Pi 5 graphics test build' | Select-Object -First 1
+          Copy-Item res\pi5vc7gpu.sys, gfx\rasputwin\pi5vc7gpu.inf out\pi5vc7gpu
+          & $t.SignTool sign /q /sm /s My /sha1 $cert.Thumbprint /fd SHA256 out\pi5vc7gpu\pi5vc7gpu.sys
+          if ($LASTEXITCODE) { throw 'signing failed' }
+          Invoke-Inf2Cat -Inf2CatExe $t.Inf2Cat -DriverDir "$PWD\out\pi5vc7gpu"
+          & $t.SignTool sign /q /sm /s My /sha1 $cert.Thumbprint /fd SHA256 out\pi5vc7gpu\pi5vc7gpu.cat
+          if ($LASTEXITCODE) { throw 'catalog signing failed' }
       - name: Graphics driver
         run: |
           $tools = "$PWD\rw\tools\windows"
-          powershell -NoProfile -ExecutionPolicy Bypass -File $tools\New-DriverSigningCert.ps1 -InstallLocalTrust
-          if ($LASTEXITCODE) { throw 'certificate failed' }
           powershell -NoProfile -ExecutionPolicy Bypass -File $tools\build_vc7_shader_deps.ps1 -DepsRoot $env:RASPUTWIN_DEPS
           if ($LASTEXITCODE) { throw 'shader compiler failed' }
           foreach ($s in 'build_vc7v3d', 'build_vc7umd11') {

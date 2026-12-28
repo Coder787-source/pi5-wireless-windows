@@ -1,6 +1,6 @@
 <#  Switches a Raspberry Pi 5 running Windows from rpi5-uefi to RasPutWin's graphics driver.
     Nothing else is replaced except the mailbox driver, which gains one request.
-      -Prepare  step 1: mailbox driver, turn the separate GPU device off. Then restart.
+      -Prepare  step 1: mailbox driver and the GPU interrupt helper. Then restart.
       -Install  step 2: the graphics driver itself
       -Keep     stop the start-up check that would undo it automatically
       -Remove   go back to the previous graphics driver. Then restart.
@@ -16,10 +16,9 @@ $log = Join-Path $here 'graphics-log.txt'
 $task = 'Pi5GraphicsCheck'
 $display = 'ACPI\RPI1001\0'
 $gpu = 'ACPI\RPI1000\0'
-$trip = 'HKLM:\SYSTEM\CurrentControlSet\Services\pi5vc7res\Parameters'
+$trip = 'HKLM:\SYSTEM\CurrentControlSet\Services\pi5vc7guard\Parameters'
 $saved = Join-Path $here 'store-copy'
-# pnputil refuses to disable this device because its driver is in the System class. It only
-# serves the old graphics driver, so its service is set not to start instead.
+# An earlier version of this script turned the old GPU driver off this way.
 $helper = 'HKLM:\SYSTEM\CurrentControlSet\Services\Pi5V3d'
 $helperStart = Join-Path $here 'pi5v3d-start.txt'
 function Say($text) { $line = "$(Get-Date -Format s) $text"; Add-Content $log $line; Write-Host $line }
@@ -44,7 +43,7 @@ function Undo {
         Say "GPU helper start type back to $(Get-Content $helperStart)"
     }
     if (!(OldStore)) { $null = & pnputil /add-driver (Join-Path $here 'previous\pi5graphics.inf'); Say "previous package -> $LASTEXITCODE" }
-    foreach ($d in Get-WindowsDriver -Online | Where-Object { (Split-Path $_.OriginalFileName -Leaf) -eq 'vc7km.inf' }) {
+    foreach ($d in Get-WindowsDriver -Online | Where-Object { (Split-Path $_.OriginalFileName -Leaf) -in 'vc7km.inf', 'pi5vc7gpu.inf' }) {
         $null = & pnputil /delete-driver $d.Driver /uninstall /force
         Say "removed $($d.Driver) -> $LASTEXITCODE"
     }
@@ -62,7 +61,7 @@ if ($Keep) { Unregister-ScheduledTask -TaskName $task -Confirm:$false -ErrorActi
 if ($Remove) { Undo; Say 'Restart Windows to finish.'; return }
 
 if ($Prepare) {
-    foreach ($f in 'vc7km\vc7km.inf', 'pi5-mailbox\pi5mailbox.inf', 'previous\pi5graphics.inf') {
+    foreach ($f in 'vc7km\vc7km.inf', 'pi5vc7gpu\pi5vc7gpu.inf', 'pi5-mailbox\pi5mailbox.inf', 'previous\pi5graphics.inf') {
         if (!(Test-Path (Join-Path $here $f))) { throw "Missing $f" }
     }
     foreach ($id in $display, $gpu) { $null = Get-PnpDevice -InstanceId $id }
@@ -76,15 +75,13 @@ if ($Prepare) {
     Run '/add-driver', (Join-Path $here 'pi5-mailbox\pi5mailbox.inf')
     Run '/add-driver', (Join-Path $here 'vc7km\vc7km.inf')
     Run '/add-driver', (Join-Path $here 'pi5-mailbox\pi5mailbox.inf'), '/install'
-    $start = (Get-ItemProperty $helper).Start
-    if ($start -ne 4) { Set-Content $helperStart $start; Set-ItemProperty $helper Start 4 -Type DWord }
-    Say "GPU helper start type $start -> $((Get-ItemProperty $helper).Start)"
+    Run '/add-driver', (Join-Path $here 'pi5vc7gpu\pi5vc7gpu.inf'), '/install'
     Say 'Restart Windows, then run this again with -Install.'
     return
 }
 if ($Install) {
-    # The GPU device must be off and the new mailbox running before the driver starts.
-    if ([int](Get-PnpDeviceProperty -InstanceId $gpu -KeyName DEVPKEY_Device_ProblemCode).Data -eq 0) { throw 'Run -Prepare and restart first.' }
+    # Both helpers must be running before the driver starts.
+    if ((Get-PnpDeviceProperty -InstanceId $gpu -KeyName DEVPKEY_Device_Service).Data -ne 'pi5vc7gpu' -or (Get-PnpDevice -InstanceId $gpu).Status -ne 'OK') { throw 'Run -Prepare and restart first.' }
     $mailbox = [version](Get-PnpDeviceProperty -InstanceId 'ACPI\RPI1012\0' -KeyName DEVPKEY_Device_DriverVersion).Data
     if ($mailbox -lt [version]'0.1.0.17' -or (Get-PnpDevice -InstanceId 'ACPI\RPI1012\0').Status -ne 'OK') { throw 'The new mailbox driver is not running.' }
     Trip 0
