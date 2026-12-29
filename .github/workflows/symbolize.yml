@@ -18,10 +18,12 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq llvm >/dev/null
+          sym=$(ls /usr/bin/llvm-symbolizer* | head -1)
           run_id=$(sed -n 1p symbolize-request.txt)
           offsets=$(sed -n 2p symbolize-request.txt)
           gh run download "$run_id" -R "$GITHUB_REPOSITORY" -n pi5-vulkan -D art
           for off in $offsets; do
             echo "== $off"
-            llvm-symbolizer --use-native-pdb-reader --obj=art/libvulkan_broadcom.dll --pdb=art/libvulkan_broadcom.pdb --inlining "$off" | head -12 || true
+            "$sym" --use-native-pdb-reader --obj=art/libvulkan_broadcom.dll --pdb=art/libvulkan_broadcom.pdb --inlining "$off" | head -12 || true
           done
