@@ -144,6 +144,7 @@ static void slab_free(Slab *s)
 
 static int run_packet(VC7_CMD_PACKET *pkt, const char *what);
 static int enabled(const char *name);
+static void selftest_cl(void);
 
 /* PI5_MESA_SELFTEST=1: fills memory with the GPU and checks what the CPU sees. */
 static void selftest(void)
@@ -163,6 +164,53 @@ static void selftest(void)
         fprintf(stderr, "pi5 selftest: after unlock and lock, word at +0x1000 = %08x (pointer %s)\n",
                 *(volatile uint32_t *)((uint8_t *)lk.pData + 0x1000), lk.pData == s->user ? "unchanged" : "changed");
         s->user = lk.pData;
+    }
+    slab_free(s);
+}
+
+
+/* The same hand-written job RasPutWin's own test uses (clears 64x64 pixels), to tell a problem
+ * with the way jobs are submitted from a problem with the jobs Mesa builds. */
+static void selftest_cl(void)
+{
+    Slab *s = slab_new(64);
+    if (!s) return;
+    memset(s->user, 0, 64 * 4096);
+    uint8_t *cl = s->user; uint32_t clGpu = s->gpu;
+    uint32_t qma = s->gpu + 0x10000, qts = s->gpu + 0x20000, rt = s->gpu + 0x30000;
+    uint32_t *pix = (uint32_t *)(s->user + 0x30000);
+    for (int i = 0; i < 64 * 64; ++i) pix[i] = 0xDEADC0DE;
+    static const uint8_t bcl[13] = { 119, 0, 120, (1 << 4) | (1 << 2), (3 << 3) | 3, 0, 0, 63, 0, 63, 0, 6, 4 };
+    memcpy(cl, bcl, sizeof(bcl));
+    uint8_t *ind = cl + 0x800, *rcl = cl + 0x1000;
+    uint32_t indStart = clGpu + 0x800, indEnd = indStart + 26, clear = 0xFF33AA55, zone = 0x3F800000, stride = 256u << 4;
+    uint8_t t[26] = { 125, 26, 56, 2, 54, 0, 0, 0, 0, 21, 0, 29, 0x00, 0xB0, 0x05, (uint8_t)stride, (uint8_t)(stride >> 8), (uint8_t)(stride >> 16), 0, 0, 0, 0, 0, 0, 27, 18 };
+    memcpy(t + 20, &rt, 4); memcpy(ind, t, 26);
+    static const uint8_t cfgCommon[9] = { 121, 0x00, 64, 0, 64, 0, 0x40, 0xB8, 0x01 };
+    static const uint8_t cfgRtHead[5] = { 121, 0x02, 0x00, (uint8_t)(31u << 2), (uint8_t)(8u << 3) };
+    static const uint8_t cfgZsHead[3] = { 121, 0x01, 0x00 };
+    static const uint8_t initBlk[2] = { 126, 0x05 }, superCfg[9] = { 122, 0, 0, 1, 1, 1, 0x10, 0, 0 };
+    static const uint8_t dummy[20] = { 124, 0, 0, 0, 26, 29, 8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 25, 27 };
+    uint32_t n = 0;
+    memcpy(rcl + n, cfgCommon, 9); n += 9; memcpy(rcl + n, cfgRtHead, 5); n += 5; memcpy(rcl + n, &clear, 4); n += 4;
+    memcpy(rcl + n, cfgZsHead, 3); n += 3; memcpy(rcl + n, &zone, 4); n += 4; rcl[n++] = 0; rcl[n++] = 0;
+    memcpy(rcl + n, initBlk, 2); n += 2; memcpy(rcl + n, superCfg, 9); n += 9;
+    memcpy(rcl + n, dummy, 20); n += 20; memcpy(rcl + n, dummy, 20); n += 20;
+    rcl[n++] = 19; rcl[n++] = 123; memcpy(rcl + n, &qma, 4); n += 4; rcl[n++] = 20;
+    memcpy(rcl + n, &indStart, 4); n += 4; memcpy(rcl + n, &indEnd, 4); n += 4;
+    rcl[n++] = 23; rcl[n++] = 0; rcl[n++] = 0; rcl[n++] = 13;
+    for (int variant = 0; variant < 2; ++variant) {
+        VC7_CMD_PACKET p = {0};
+        p.Opcode = Vc7CmdClSubmit;
+        p.u.Cl.BclStartVa = clGpu; p.u.Cl.BclEndVa = clGpu + 13;
+        p.u.Cl.RclStartVa = clGpu + 0x1000; p.u.Cl.RclEndVa = clGpu + 0x1000 + n;
+        p.u.Cl.QmaVa = qma; p.u.Cl.QmsBytes = 32768; p.u.Cl.QtsVa = qts;
+        if (variant == 1) { p.Flags = VC7_CMD_FLAG_DST_CACHED; p.u.Cl.TargetGpuVa = rt; p.u.Cl.TargetBytes = 16384; }
+        int r = run_packet(&p, "selftest render");
+        uint32_t bad = 0; for (int i = 0; i < 64 * 64; ++i) if (pix[i] != clear) ++bad;
+        fprintf(stderr, "pi5 selftest: hand-written render job%s: result %d, first pixel %08x, %u of 4096 pixels wrong\n",
+                variant ? " with target range" : "", r, pix[0], bad);
+        for (int i = 0; i < 64 * 64; ++i) pix[i] = 0xDEADC0DE;
     }
     slab_free(s);
 }
@@ -215,7 +263,7 @@ int pi5_drm_open(void)
     command_slab = slab_new(16);
     if (!command_slab) return -1;
     opened = 1;
-    if (enabled("PI5_MESA_SELFTEST")) selftest();
+    if (enabled("PI5_MESA_SELFTEST")) { selftest(); selftest_cl(); }
     return 1;
 }
 
