@@ -16,6 +16,9 @@ if [ ! -d "$work/src" ]; then
     git -C "$work/src" checkout -q 76c095b
     git -C "$work/src" apply --whitespace=nowarn "$here/mesa-windows-v3d.patch"
     git -C "$work/src" apply --whitespace=nowarn "$here/mesa-v3dv-windows.patch"
+    # Linux mutexes work when zeroed; Windows critical sections must be initialised.
+    sed -i 's|^   device->bo_size = 0;$|   mtx_init(\&device->bo_cache.lock, mtx_plain);\n   device->bo_size = 0;|' "$work/src/src/broadcom/vulkan/v3dv_bo.c"
+    grep -q 'mtx_init(&device->bo_cache.lock' "$work/src/src/broadcom/vulkan/v3dv_bo.c"
     git clone -q --depth 1 --branch v1.619.1 https://github.com/microsoft/DirectX-Headers.git "$work/src/subprojects/DirectX-Headers-1.0"
     git clone -q --depth 1 --branch v1.3.1 https://github.com/madler/zlib.git "$work/zlib"
 fi
