@@ -1,6 +1,6 @@
-# Bluetooth UART driver that opens its pin-mux connections, so the UART pins are really switched
-# to the UART function after a cold boot. Built inside damian5466's driver tree.
-name: Build Bluetooth UART pin-mux driver
+# Diagnosis build of the Bluetooth UART driver that lets CTS gating be switched off.
+# Built inside damian5466's driver tree.
+name: Build Bluetooth UART no-CTS diagnosis driver
 on:
   workflow_dispatch:
   push:
@@ -22,14 +22,9 @@ jobs:
           if ($LASTEXITCODE) { throw 'clone failed' }
           git -C upstream checkout -q $env:DRIVERS_COMMIT
           if ($LASTEXITCODE) { throw 'checkout failed' }
-          git -C upstream apply --verbose --ignore-whitespace "$env:GITHUB_WORKSPACE\bt-uart\uart-pinmux.patch"
-          if ($LASTEXITCODE) { throw 'pin-mux patch failed' }
+          git -C upstream apply --verbose --ignore-whitespace "$env:GITHUB_WORKSPACE\bt-uart\uart-nocts.patch"
+          if ($LASTEXITCODE) { throw 'no-CTS patch failed' }
           (Get-Content upstream\bcm2712-uart\pi5bcmuart.inf) -replace 'DriverVer=.*','DriverVer=12/29/2026,0.1.0.9' | Set-Content upstream\bcm2712-uart\pi5bcmuart.inf
-          $b = Get-Content upstream\build.ps1 -Raw
-          $line = "if (`$name -eq 'pi5-mailbox') { `$libraries += ' oprghdlr.lib' }"
-          if ($b.IndexOf($line) -lt 0) { throw 'build.ps1 anchor not found' }
-          $b = $b.Replace($line, $line + "`n    if (`$name -eq 'bcm2712-uart') { `$libraries += ' ntstrsafe.lib' }")
-          Set-Content upstream\build.ps1 $b -NoNewline
           $cert = New-SelfSignedCertificate -Type CodeSigningCert -Subject 'CN=Pi 5 UART test build' `
             -CertStoreLocation Cert:\CurrentUser\My -HashAlgorithm SHA256 -NotAfter (Get-Date).AddYears(5)
           .\upstream\build.ps1 -Driver bcm2712-uart -Output "$env:GITHUB_WORKSPACE\out" -CertificateThumbprint $cert.Thumbprint
@@ -37,7 +32,7 @@ jobs:
           Remove-Item "Cert:\CurrentUser\My\$($cert.Thumbprint)" -DeleteKey
       - uses: actions/upload-artifact@v4
         with:
-          name: pi5-uart-pinmux
+          name: pi5-uart-nocts
           if-no-files-found: error
           path: |
             out
