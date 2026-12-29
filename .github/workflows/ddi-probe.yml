@@ -28,5 +28,7 @@ jobs:
           grep -rIl -i "VIDEODECODER" $inc > out/files.txt || true
           for f in $(cat out/files.txt | head -5); do b=$(basename $f); grep -n -i "video" $f > out/$b.video.txt; done
           ls -la out
+          echo ==FILES; cat out/files.txt out/headers.txt | head -80
+          for f in out/*.video.txt; do echo ==$f; grep -i -E "DECODER|PROFILE|DXVA|VIDEO_DEV|FUNCS" $f | head -120; done
       - uses: actions/upload-artifact@v4
         with: { name: ddi-probe, path: out }
