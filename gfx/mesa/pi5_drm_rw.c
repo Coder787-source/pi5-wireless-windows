@@ -361,6 +361,26 @@ static uint64_t span_from(uint32_t address, uint64_t cap)
     return 0;
 }
 
+
+static const uint8_t *cpu_ptr(uint64_t gpu)
+{
+    for (unsigned i = 0; i < MAX_SLABS; ++i) {
+        Slab *s = slabs[i];
+        if (s && gpu >= s->gpu && gpu < (uint64_t)s->gpu + ((uint64_t)s->pages << 12)) return s->user + (gpu - s->gpu);
+    }
+    return NULL;
+}
+
+static void hex(const char *label, uint64_t start, uint64_t end, unsigned max)
+{
+    const uint8_t *p = cpu_ptr(start);
+    if (!p || end <= start) return;
+    unsigned n = (unsigned)(end - start); if (n > max) n = max;
+    fprintf(stderr, "pi5:   %s (%u bytes):", label, (unsigned)(end - start));
+    for (unsigned i = 0; i < n; ++i) fprintf(stderr, " %02x", p[i]);
+    fprintf(stderr, "\n"); fflush(stderr);
+}
+
 static int enabled(const char *name)
 {
     char value[4];
@@ -389,6 +409,11 @@ static int run_packet(VC7_CMD_PACKET *pkt, const char *what)
                     pkt->u.TfuBlit.SrcPitchBytes, pkt->u.TfuBlit.DstPitchBytes, pkt->u.TfuBlit.IcfgFormat, pkt->u.TfuBlit.IocFormat);
         else
             fprintf(stderr, "pi5: %s #%u opcode %u\n", what, submits, pkt->Opcode);
+        if (pkt->Opcode == Vc7CmdClSubmit) {
+            hex("bcl", pkt->u.Cl.BclStartVa, pkt->u.Cl.BclEndVa, 64);
+            hex("rcl", pkt->u.Cl.RclStartVa, pkt->u.Cl.RclEndVa, 160);
+        }
+        fflush(stderr);
     }
     D3DKMT_SUBMITCOMMAND sc = {0};
     sc.Commands = command_slab->gpu; sc.CommandLength = hdr.TotalBytes;
