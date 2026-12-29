@@ -387,6 +387,28 @@ static int enabled(const char *name)
     return GetEnvironmentVariableA(name, value, sizeof(value)) == 1 && value[0] == '1';
 }
 
+/* Optional job statistics (PI5_MESA_STATS=1): appends a summary line to C:\Pi5\vulkan\stats.log every two seconds. */
+static struct { unsigned long long n, ticks, submit_ticks, wait_ticks; } stat_op[16];
+static LONGLONG stat_last;
+static int stats_on = -1;
+static LONGLONG qpc(void) { LARGE_INTEGER c; QueryPerformanceCounter(&c); return c.QuadPart; }
+static void stats_flush(LONGLONG now)
+{
+    LARGE_INTEGER f; QueryPerformanceFrequency(&f);
+    FILE *fp = fopen("C:\\Pi5\\vulkan\\stats.log", "a");
+    if (fp) {
+        static const char *names[] = { "nop", "tfu", "fill", "csd", "cl" };
+        fprintf(fp, "pid %lu:", GetCurrentProcessId());
+        for (int i = 1; i <= 4; ++i)
+            if (stat_op[i].n)
+                fprintf(fp, " %s n=%llu avg=%.2fms (submit %.2f wait %.2f) total=%.0fms", names[i], stat_op[i].n,
+                        1000.0 * stat_op[i].ticks / f.QuadPart / stat_op[i].n, 1000.0 * stat_op[i].submit_ticks / f.QuadPart / stat_op[i].n,
+                        1000.0 * stat_op[i].wait_ticks / f.QuadPart / stat_op[i].n, 1000.0 * stat_op[i].ticks / f.QuadPart);
+        fprintf(fp, "\n"); fclose(fp);
+    }
+    memset(stat_op, 0, sizeof(stat_op)); stat_last = now;
+}
+
 /* Writes one packet, submits it and waits for the GPU. Returns 0, or -1 with errno set. */
 static int run_packet(VC7_CMD_PACKET *pkt, const char *what)
 {
@@ -418,7 +440,10 @@ static int run_packet(VC7_CMD_PACKET *pkt, const char *what)
     D3DKMT_SUBMITCOMMAND sc = {0};
     sc.Commands = command_slab->gpu; sc.CommandLength = hdr.TotalBytes;
     sc.BroadcastContextCount = 1; sc.BroadcastContext[0] = context;
+    if (stats_on < 0) stats_on = enabled("PI5_MESA_STATS");
+    LONGLONG t0 = stats_on ? qpc() : 0, t1 = 0;
     NTSTATUS st = kSubmitCommand(&sc);
+    if (stats_on) t1 = qpc();
     if (st >= 0) {
         UINT64 value = ++fence_value;
         D3DKMT_SIGNALSYNCHRONIZATIONOBJECTFROMGPU2 sig = {0};
@@ -426,6 +451,11 @@ static int run_packet(VC7_CMD_PACKET *pkt, const char *what)
         sig.BroadcastContextCount = 1; sig.BroadcastContextArray = &context; sig.MonitoredFenceValueArray = &value;
         st = kSignalSynchronizationObjectFromGpu2(&sig);
         if (st >= 0 && wait_fence(fence_object, value)) { errno = EIO; return -1; }
+    }
+    if (stats_on && pkt->Opcode < 16) {
+        LONGLONG t2 = qpc(); unsigned op = pkt->Opcode;
+        stat_op[op].n++; stat_op[op].ticks += t2 - t0; stat_op[op].submit_ticks += t1 - t0; stat_op[op].wait_ticks += t2 - t1;
+        if (!stat_last) stat_last = t2; else { LARGE_INTEGER f; QueryPerformanceFrequency(&f); if (t2 - stat_last > 2 * f.QuadPart) stats_flush(t2); }
     }
     if (st < 0) {
         fail(what, st);
