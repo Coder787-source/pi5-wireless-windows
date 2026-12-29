@@ -54,6 +54,14 @@ int main(int argc, char **argv)
 
     HMODULE lib = LoadLibraryA("vulkan-1.dll");
     gipa = (PFN_vkGetInstanceProcAddr)GetProcAddress(lib, "vkGetInstanceProcAddr");
+    {
+        PFN_vkEnumerateInstanceExtensionProperties enumx = (PFN_vkEnumerateInstanceExtensionProperties)gipa(NULL, "vkEnumerateInstanceExtensionProperties");
+        uint32_t xn = 0; enumx(NULL, &xn, NULL);
+        VkExtensionProperties *xp = calloc(xn ? xn : 1, sizeof(*xp)); enumx(NULL, &xn, xp);
+        printf("%u instance extensions:", xn);
+        for (uint32_t i = 0; i < xn; ++i) printf(" %s", xp[i].extensionName);
+        printf("\n");
+    }
     const char *iexts[] = { "VK_KHR_surface", "VK_KHR_win32_surface" };
     VkApplicationInfo app = { VK_STRUCTURE_TYPE_APPLICATION_INFO, NULL, "pi5-vkwin", 1, "none", 1, VK_API_VERSION_1_3 };
     VkInstanceCreateInfo ici = { VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO, NULL, 0, &app, 0, NULL, 2, iexts };
