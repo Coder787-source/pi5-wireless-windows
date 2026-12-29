@@ -1,0 +1,39 @@
+[Version]
+Signature="$WINDOWS NT$"
+Class=System
+ClassGuid={4d36e97d-e325-11ce-bfc1-08002be10318}
+Provider=%Provider%
+DriverVer=12/29/2026,0.1.0.0
+CatalogFile=pi5i2s.cat
+PnpLockdown=1
+[Manufacturer]
+%Provider%=Models,NTarm64.10.0
+[Models.NTarm64.10.0]
+%I2s%=Install,ACPI\RPI0009
+[SourceDisksNames]
+1=%Disk%,,,
+[SourceDisksFiles]
+Pi5I2s.sys=1
+[DestinationDirs]
+DriverCopy=13
+[Install.NT]
+CopyFiles=DriverCopy
+[DriverCopy]
+Pi5I2s.sys
+[Install.NT.Services]
+AddService=Pi5I2s,2,Service
+[Service]
+DisplayName=%ServiceName%
+ServiceType=1
+StartType=3
+ErrorControl=1
+ServiceBinary=%13%\Pi5I2s.sys
+[Install.NT.Wdf]
+KmdfService=Pi5I2s,WdfSection
+[WdfSection]
+KmdfLibraryVersion=1.33
+[Strings]
+Provider="RPi5 UEFI project"
+I2s="RP1 I2S controller (experimental)"
+ServiceName="Pi 5 RP1 I2S"
+Disk="Pi 5 RP1 I2S test driver"
