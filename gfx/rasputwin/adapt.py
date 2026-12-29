@@ -1,0 +1,98 @@
+# SPDX-License-Identifier: BSD-2-Clause-Patent
+"""Adapts a RasPutWin checkout so its graphics driver runs on rpi5-uefi's Windows setup.
+
+Usage: adapt.py <rasputwin checkout>. Every edit must match exactly once, so a changed
+upstream fails here instead of producing a driver that misbehaves."""
+import pathlib, re, shutil, sys
+
+root = pathlib.Path(sys.argv[1])
+here = pathlib.Path(__file__).resolve().parent
+
+def edit(path, *pairs):
+    f = root / path
+    text = f.read_text(encoding="utf-8").replace("\r\n", "\n")
+    for old, new in pairs:
+        if text.count(old) != 1:
+            sys.exit(f"{path}: expected one match, found {text.count(old)}: {old[:70]!r}")
+        text = text.replace(old, new)
+    f.write_text(text, encoding="utf-8", newline="\r\n")
+
+# Firmware requests go to rpi5-uefi's mailbox driver, which already owns the mailbox.
+edit("drivers/include/rasputwin_hw.h",
+     ('L"\\\\DosDevices\\\\Bcm2712Mbox"', 'L"\\\\Device\\\\Pi5Mailbox"'))
+
+# Nothing here turns on the video decoder's clock, so its registers must not be touched.
+edit("drivers/vc7km/dxgk_entry_m1.c",
+     ("    va = MmMapIoSpaceEx(phys, VC7_LEN_HEVC_INTC, PAGE_READWRITE | PAGE_NOCACHE);\n",
+      "    va = NULL; /* rpi5-uefi: the decoder's clock is off */\n"),
+     ("    Vc7MmioWrite32(ext, Vc7MmioHevcIntc, 0x00UL, 0);\n", ""),
+     # The GPU is a separate device here; see pi5_gpu.c.
+     ("                if (memIdx < Vc7MmioCount) {\n                    ext->Mmio[memIdx].Phys   = desc->u.Memory.Start;\n"
+      "                    ext->Mmio[memIdx].Length = desc->u.Memory.Length;\n",
+      "                ULONG slot = Pi5MmioSlot((ULONGLONG)desc->u.Memory.Start.QuadPart);\n"
+      "                if (slot < Vc7MmioCount) {\n                    ext->Mmio[slot].Phys   = desc->u.Memory.Start;\n"
+      "                    ext->Mmio[slot].Length = desc->u.Memory.Length;\n"),
+     ("                        &ext->Mmio[memIdx].Virt\n", "                        &ext->Mmio[slot].Virt\n"),
+     ("    ext->MmioMappedCount = memIdx;\n",
+      "    status = Pi5GpuAttach(ext);\n    if (!NT_SUCCESS(status)) {\n        Vc7UnmapAllMmio(ext);\n        return status;\n    }\n"
+      "    memIdx = Vc7MmioCount;\n    ext->MmioMappedCount = memIdx;\n"),
+     ("            if (Ext->DxgkInterface.DxgkCbUnmapMemory != NULL) {\n",
+      "            if (i < Vc7MmioV3dHub && Ext->DxgkInterface.DxgkCbUnmapMemory != NULL) {\n"),
+     # Every failed start unmaps, so the interrupts are disconnected there too.
+     ("Vc7UnmapAllMmio(\n    _Inout_ PVC7_DEVICE_EXTENSION Ext\n)\n{\n",
+      "Vc7UnmapAllMmio(\n    _Inout_ PVC7_DEVICE_EXTENSION Ext\n)\n{\n    Pi5GpuDetach();\n"),
+     ("        ext->Started = FALSE;\n", "        Pi5GpuDetach();\n        ext->Started = FALSE;\n"),
+     ("    ext->Started                  = FALSE;\n", "    Pi5GpuDetach();\n    ext->Started                  = FALSE;\n"),
+     ("#include \"vc7km.h\"\n", "#include \"vc7km.h\"\n\nULONG Pi5MmioSlot(ULONGLONG Address);\n"
+      "NTSTATUS Pi5GpuAttach(PVC7_DEVICE_EXTENSION Ext);\nVOID Pi5GpuDetach(VOID);\n"))
+
+edit("drivers/vc7km/vc7_node0.c",
+     *((f"_Use_decl_annotations_\nBOOLEAN\nVc7Node0Handle{part}Interrupt(\n",
+        f"BOOLEAN Vc7Node0Handle{part}InterruptLocked(PVC7_DEVICE_EXTENSION Ext, PBOOLEAN OutQueueDpc);\n"
+        f"BOOLEAN\nVc7Node0Handle{part}InterruptLocked(\n") for part in ("Core", "Hub")))
+# Reading a GPU register without its clock stops the machine.
+edit("drivers/vc7km/hw_v3d_tfu.c",
+     ("    (VOID)Vc7MboxSetClockState(RPI_CLK_ID_V3D, TRUE);\n    Vc7GpuClkInitialize(Ext);\n",
+      "    if (!NT_SUCCESS(Vc7MboxSetClockState(RPI_CLK_ID_V3D, TRUE))) {\n        return STATUS_SUCCESS;\n    }\n"
+      "    Vc7GpuClkInitialize(Ext);\n"))
+for name in ("pi5_gpu.c", "pi5vc7gpu.h"):
+    shutil.copy(here / name, root / "drivers/vc7km" / name)
+
+edit("drivers/vc7km/vc7km.inf",
+     ("DriverVer   = 12/28/2026,0.3.8.5", "DriverVer   = 12/28/2026,0.3.8.6"),
+     ("%Vc7Km.DeviceDesc% = Vc7Km_Install, ACPI\\VEN_BRCM&DEV_2720\n", ""),
+     ("Vc7Km_Install, ACPI\\BRCM2720", "Vc7Km_Install, ACPI\\RPI1001"),
+     ("%ManufacturerName% = Standard,NTARM64.10.0...16299", "%ManufacturerName% = Standard,NTARM64.10.0...25319"),
+     ("[Standard.NTARM64.10.0...16299]", "[Standard.NTARM64.10.0...25319]"),
+     ("vc7umd11.dll = 1,,\n", "vc7umd11.dll = 1,,\npi5vc7guard.sys = 1,,\n"),
+     ("[Vc7Km_CopyFiles]\nvc7km.sys\nvc7umd11.dll\n", "[Vc7Km_CopyFiles]\nvc7km.sys\nvc7umd11.dll\npi5vc7guard.sys\n"),
+     ("AddService = vc7km, 0x00000002, Vc7Km_Service_Inst\n",
+      "AddService = vc7km, 0x00000002, Vc7Km_Service_Inst\n"
+      "AddService = pi5vc7guard,, Pi5Guard_Service_Inst\n\n"
+      "[Pi5Guard_Service_Inst]\n"
+      "DisplayName   = %Pi5Guard.ServiceDesc%\n"
+      "ServiceType   = 1\nStartType     = 3\nErrorControl  = 1\n"
+      "ServiceBinary = %13%\\pi5vc7guard.sys\n\n"
+      "[Vc7Km_Install.NTARM64.Filters]\n"
+      "AddFilter = pi5vc7guard,, Pi5Guard_Filter\n\n"
+      "[Pi5Guard_Filter]\nFilterPosition = Lower\n\n"
+      "[Vc7Km_Install.NTARM64.Wdf]\nKmdfService = pi5vc7guard, Pi5Guard_Wdf\n\n"
+      "[Pi5Guard_Wdf]\nKmdfLibraryVersion = 1.33\n"),
+     ('ManufacturerName = "RasPutWin Project"', 'ManufacturerName = "RasPutWin Project, adapted for rpi5-uefi"'),
+     ('Vc7Km.ServiceDesc = ', 'Pi5Guard.ServiceDesc = "Pi 5 graphics start guard"\nVc7Km.ServiceDesc = '))
+
+edit("tools/windows/build_vc7_gpu.ps1",
+     ('$signFiles = @("$OutDir\\$DriverName.sys")\n',
+      '$signFiles = @("$OutDir\\$DriverName.sys", "$OutDir\\pi5vc7guard.sys")\n'),
+     ('Write-Host "=== [3/4] Running InfVerif & Inf2Cat ===" -ForegroundColor Cyan\n',
+      'Copy-Item $env:PI5_GUARD_SYS (Join-Path $OutDir "pi5vc7guard.sys") -Force\n'
+      'Write-Host "=== [3/4] Running InfVerif & Inf2Cat ===" -ForegroundColor Cyan\n'))
+
+# These are not RasPutWin's builds, so they must not carry its certificate name.
+theirs = "CN=RasPutWin Kernel Driver Signing CA, O=RasPutWin Project"
+for name in ("New-DriverSigningCert", "build_vc7umd11", "build_vc7_gpu"):
+    f = root / f"tools/windows/{name}.ps1"
+    text = f.read_text(encoding="utf-8")
+    if theirs not in text: sys.exit(f"{name}: certificate name not found")
+    f.write_text(text.replace(theirs, "CN=Pi 5 graphics test build"), encoding="utf-8")
+print("adapted", root)

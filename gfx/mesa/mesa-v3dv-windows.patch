@@ -1,0 +1,157 @@
+diff --git a/src/broadcom/vulkan/meson.build b/src/broadcom/vulkan/meson.build
+index c090b19..9215aec 100644
+--- a/src/broadcom/vulkan/meson.build
++++ b/src/broadcom/vulkan/meson.build
+@@ -49,6 +49,10 @@ libv3dv_files = files(
+   'v3dv_wsi.c',
+ ) + [v3d_xml_pack]
+ 
++if host_machine.system() == 'windows'
++  libv3dv_files += files('pi5_drm_vk.c', 'pi5_vk_stubs.c')
++endif
++
+ files_per_version = files(
+   'v3dvx_cmd_buffer.c',
+   'v3dvx_descriptor_set.c',
+@@ -118,6 +122,7 @@ libvulkan_broadcom = shared_library(
+   c_args : v3dv_flags,
+   link_args : [vulkan_icd_link_args, ld_args_build_id, ld_args_bsymbolic, ld_args_gc_sections],
+   link_depends : vulkan_icd_link_depends,
++  vs_module_defs : 'pi5_icd.def',
+   gnu_symbol_visibility : 'hidden',
+   install : true,
+ )
+diff --git a/src/broadcom/vulkan/v3dv_device.c b/src/broadcom/vulkan/v3dv_device.c
+index 9839028..9bcd508 100644
+--- a/src/broadcom/vulkan/v3dv_device.c
++++ b/src/broadcom/vulkan/v3dv_device.c
+@@ -820,6 +820,13 @@ device_has_expected_features(struct v3dv_physical_device *device)
+ static VkResult
+ init_uuids(struct v3dv_physical_device *device)
+ {
++#ifdef _WIN32
++   /* No ELF build-id on Windows: use a fixed identifier for this driver build. */
++   static const uint8_t win_build_id[20] = "pi5-v3dv-win-0.1";
++   const uint8_t *build_id = win_build_id;
++   const unsigned build_id_len = sizeof(win_build_id);
++   memcpy(device->driver_build_sha1, win_build_id, sizeof(device->driver_build_sha1));
++#else
+    const struct build_id_note *note =
+       build_id_find_nhdr_for_addr(init_uuids);
+    if (!note) {
+@@ -836,6 +843,8 @@ init_uuids(struct v3dv_physical_device *device)
+    }
+ 
+    copy_build_id_to_sha1(device->driver_build_sha1, note);
++   const uint8_t *build_id = build_id_data(note);
++#endif
+ 
+    uint32_t vendor_id = v3dv_physical_device_vendor_id(device);
+    uint32_t device_id = v3dv_physical_device_device_id(device);
+@@ -848,7 +857,7 @@ init_uuids(struct v3dv_physical_device *device)
+     * invalid.  It needs both a driver build and the PCI ID of the device.
+     */
+    _mesa_blake3_init(&blake3_ctx);
+-   _mesa_blake3_update(&blake3_ctx, build_id_data(note), build_id_len);
++   _mesa_blake3_update(&blake3_ctx, build_id, build_id_len);
+    _mesa_blake3_update(&blake3_ctx, &device_id, sizeof(device_id));
+    _mesa_blake3_final(&blake3_ctx, blake3);
+    memcpy(device->pipeline_cache_uuid, blake3, VK_UUID_SIZE);
+@@ -858,7 +867,7 @@ init_uuids(struct v3dv_physical_device *device)
+     * share memory need to also check the device UUID (below) so all this
+     * needs to be is the build-id.
+     */
+-   memcpy(device->driver_uuid, build_id_data(note), VK_UUID_SIZE);
++   memcpy(device->driver_uuid, build_id, VK_UUID_SIZE);
+ 
+    /* The device UUID uniquely identifies the given device within the machine.
+     * Since we never have more than one device, this doesn't need to be a real
+@@ -1342,12 +1351,21 @@ create_physical_device(struct v3dv_instance *instance,
+    if (result != VK_SUCCESS)
+       goto fail;
+ 
++#ifdef _WIN32
++   device->has_primary = false;
++   device->has_render = false;
++   device->primary_devid = 0;
++   device->render_devid = 0;
++   if (false) {
++#else
+    struct stat primary_stat = {0}, render_stat = {0};
+    if (fstat(primary_fd, &primary_stat) != 0) {
++#endif
+       result = vk_errorf(instance, VK_ERROR_INITIALIZATION_FAILED,
+                          "failed to stat DRM primary node");
+       goto fail;
+    }
++#ifndef _WIN32
+    device->has_primary = true;
+    device->primary_devid = primary_stat.st_rdev;
+ 
+@@ -1359,6 +1377,7 @@ create_physical_device(struct v3dv_instance *instance,
+ 
+    device->has_render = true;
+    device->render_devid = render_stat.st_rdev;
++#endif
+ 
+ #if USE_V3D_SIMULATOR
+    device->sim_file = v3d_simulator_init(render_fd);
+@@ -1521,6 +1540,20 @@ fail:
+    return false;
+ }
+ 
++#ifdef _WIN32
++/* Windows: the Pi 5 graphics driver is reached through pi5_drm.c (D3DKMTEscape),
++ * not through DRM device nodes. The descriptors are placeholders. */
++extern int pi5_drm_open(void);
++
++static VkResult
++enumerate_devices(struct vk_instance *vk_instance)
++{
++   struct v3dv_instance *instance = container_of(vk_instance, struct v3dv_instance, vk);
++   if (pi5_drm_open() != 1)
++      return VK_SUCCESS;
++   return create_physical_device(instance, 3, 3, -1);
++}
++#else
+ static void
+ try_display_device(struct v3dv_instance *instance, const char *path,
+                    int32_t *fd)
+@@ -1660,6 +1693,7 @@ enumerate_devices(struct vk_instance *vk_instance)
+ 
+    return result;
+ }
++#endif
+ 
+ uint32_t
+ v3dv_physical_device_vendor_id(const struct v3dv_physical_device *dev)
+diff --git a/src/broadcom/vulkan/v3dv_image.c b/src/broadcom/vulkan/v3dv_image.c
+index 2d7689b..d4fd3e7 100644
+--- a/src/broadcom/vulkan/v3dv_image.c
++++ b/src/broadcom/vulkan/v3dv_image.c
+@@ -403,7 +403,9 @@ v3dv_update_image_layout(struct v3dv_device *device,
+ 
+    image->tiled = modifier != DRM_FORMAT_MOD_LINEAR;
+ 
++#ifndef _WIN32
+    image->vk.drm_format_mod = modifier;
++#endif
+ 
+    return v3d_setup_slices(device, image, disjoint,
+                            explicit_mod_info ? explicit_mod_info->pPlaneLayouts :
+diff --git a/src/broadcom/vulkan/v3dv_query.c b/src/broadcom/vulkan/v3dv_query.c
+index f5146ca..3b700cb 100644
+--- a/src/broadcom/vulkan/v3dv_query.c
++++ b/src/broadcom/vulkan/v3dv_query.c
+@@ -31,6 +31,11 @@
+ #include "util/timespec.h"
+ #include "compiler/nir/nir_builder.h"
+ 
++#ifdef _WIN32
++#include <windows.h>
++#define usleep(us) Sleep(((us) + 999) / 1000)
++#endif
++
+ static void
+ kperfmon_create(struct v3dv_device *device,
+                 struct v3dv_query_pool *pool,

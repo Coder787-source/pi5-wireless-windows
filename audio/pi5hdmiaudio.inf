@@ -1,0 +1,59 @@
+[Version]
+Signature="$WINDOWS NT$"
+Class=MEDIA
+ClassGuid={4d36e96c-e325-11ce-bfc1-08002be10318}
+Provider=%Provider%
+CatalogFile=pi5hdmiaudio.cat
+DriverVer=12/26/2026,0.1.0.0
+PnpLockdown=1
+
+[SourceDisksNames]
+1=%Disk%
+[SourceDisksFiles]
+pi5hdmiaudio.sys=1
+[DestinationDirs]
+Files=13
+
+[Manufacturer]
+%Provider%=Models,NTarm64.10.0...19041
+[Models.NTarm64.10.0...19041]
+%Device%=Dev,Root\Pi5HdmiAudio
+
+[Dev.NT]
+Include=ks.inf,wdmaudio.inf
+Needs=KS.Registration,WDMAUDIO.Registration
+CopyFiles=Files
+[Files]
+pi5hdmiaudio.sys
+
+[Dev.NT.Services]
+AddService=pi5hdmiaudio,0x00000002,Service
+[Service]
+ServiceType=1
+StartType=3
+ErrorControl=1
+ServiceBinary=%13%\pi5hdmiaudio.sys
+
+[Dev.NT.Interfaces]
+AddInterface={6994AD04-93EF-11D0-A3CC-00A0C9223196},Wave,Wave.I
+AddInterface={65E8773E-8F56-11D0-A3B9-00A0C9223196},Wave,Wave.I
+AddInterface={EB115FFC-10C8-4964-831D-6DCB02E6F23F},Wave,Wave.I
+AddInterface={6994AD04-93EF-11D0-A3CC-00A0C9223196},Topology,Topology.I
+AddInterface={DDA54A40-1E4C-11D1-A050-405705C10000},Topology,Topology.I
+[Wave.I]
+AddReg=Wave.R
+[Wave.R]
+HKR,,CLSID,,{17CCA71B-ECD7-11D0-B908-00A0C9223196}
+HKR,,FriendlyName,,%WaveName%
+[Topology.I]
+AddReg=Topology.R
+[Topology.R]
+HKR,,CLSID,,{17CCA71B-ECD7-11D0-B908-00A0C9223196}
+HKR,,FriendlyName,,%TopologyName%
+
+[Strings]
+Provider="Pi5 Windows"
+Disk="Pi 5 HDMI audio"
+Device="Raspberry Pi 5 HDMI Audio"
+WaveName="Pi 5 HDMI Wave"
+TopologyName="Pi 5 HDMI Topology"

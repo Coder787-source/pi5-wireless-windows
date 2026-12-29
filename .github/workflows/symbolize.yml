@@ -1,0 +1,35 @@
+# Turns crash offsets from a test run into source lines, using the .pdb of a Vulkan build.
+# The request is the file symbolize-request.txt: the first line is the mesa-vulkan run id,
+# the second line the hex offsets into libvulkan_broadcom.dll.
+name: Symbolize Vulkan crash offsets
+on:
+  push:
+    branches: [wifi-fix]
+    paths: ["symbolize-request.txt", ".github/workflows/symbolize.yml"]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  symbolize:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Look up
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq llvm >/dev/null
+          sym=$(ls /usr/bin/llvm-symbolizer* | head -1)
+          run_id=$(sed -n 1p symbolize-request.txt)
+          offsets=$(sed -n 2p symbolize-request.txt)
+          gh run download "$run_id" -R "$GITHUB_REPOSITORY" -n pi5-vulkan -D art
+          sudo apt-get install -y -qq lld >/dev/null || true
+          ro=$(ls /usr/bin/llvm-readobj* | head -1)
+          "$ro" --coff-debug-directory art/libvulkan_broadcom.dll | grep -i "pdb\|path" | head -5
+          pdbpath=$("$ro" --coff-debug-directory art/libvulkan_broadcom.dll | grep -i "PDBFileName" | sed 's/.*: //')
+          echo "embedded pdb path: $pdbpath"
+          if [ -n "$pdbpath" ]; then sudo mkdir -p "$(dirname "$pdbpath")" && sudo cp art/libvulkan_broadcom.pdb "$pdbpath"; fi
+          for off in $offsets; do
+            echo "== $off"
+            "$sym" --relative-address --inlining --obj=art/libvulkan_broadcom.dll "$off" 2>&1 | head -12 || true
+          done

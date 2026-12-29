@@ -1,0 +1,42 @@
+# RP1 ADC driver, built inside damian5466's driver tree. Signing keys exist only on the runner.
+name: Build RP1 ADC driver
+on:
+  workflow_dispatch:
+  push:
+    branches: [main, wifi-fix]
+    paths: ["rp1-adc/**", ".github/workflows/rp1-adc.yml"]
+permissions:
+  contents: read
+env:
+  DRIVERS_COMMIT: bbafe94
+jobs:
+  adc:
+    runs-on: windows-2022
+    defaults: { run: { shell: powershell } }
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build
+        run: |
+          git clone -q -c core.autocrlf=false https://github.com/damian5466/rpi5-windows-drivers.git upstream
+          if ($LASTEXITCODE) { throw 'clone failed' }
+          git -C upstream checkout -q $env:DRIVERS_COMMIT
+          if ($LASTEXITCODE) { throw 'checkout failed' }
+          Copy-Item rp1-adc upstream\rp1-adc -Recurse
+          $b = Get-Content upstream\build.ps1 -Raw
+          $b = $b.Replace("'rp1-fan', 'pi5-nvram')]", "'rp1-fan', 'pi5-nvram', 'rp1-adc')]")
+          $b = $b.Replace("        'rp1-fan' { 'Pi5Fan' }`n", "        'rp1-fan' { 'Pi5Fan' }`n        'rp1-adc' { 'Pi5Adc' }`n")
+          $b = $b.Replace("        'rp1-fan' { 'driver.c hardware.c temperature.c' }`n", "        'rp1-fan' { 'driver.c hardware.c temperature.c' }`n        'rp1-adc' { 'driver.c' }`n")
+          if ($b -notmatch "rp1-adc' \{ 'Pi5Adc'" -or $b -notmatch "rp1-adc' \{ 'driver.c'" -or $b -notmatch "'rp1-adc'\)\]") { throw 'build.ps1 patch did not apply' }
+          Set-Content upstream\build.ps1 $b -NoNewline
+          $cert = New-SelfSignedCertificate -Type CodeSigningCert -Subject 'CN=Pi 5 ADC test build' `
+            -CertStoreLocation Cert:\CurrentUser\My -HashAlgorithm SHA256 -NotAfter (Get-Date).AddYears(5)
+          .\upstream\build.ps1 -Driver rp1-adc -Output "$env:GITHUB_WORKSPACE\out" -CertificateThumbprint $cert.Thumbprint
+          Export-Certificate -Cert $cert -FilePath .\out\pi5-adc-test.cer | Out-Null
+          Remove-Item "Cert:\CurrentUser\My\$($cert.Thumbprint)" -DeleteKey
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pi5-adc
+          if-no-files-found: error
+          path: |
+            out
+            !out/.work

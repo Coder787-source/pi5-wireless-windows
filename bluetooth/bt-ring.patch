@@ -1,0 +1,177 @@
+diff --git a/cyw-bluetooth/Fdo.c b/cyw-bluetooth/Fdo.c
+index cbf8871..9e8303b 100644
+--- a/cyw-bluetooth/Fdo.c
++++ b/cyw-bluetooth/Fdo.c
+@@ -944,9 +944,12 @@ FdoDevD0Entry(WDFDEVICE Device, WDF_POWER_DEVICE_STATE Previous)
+     UNREFERENCED_PARAMETER(Previous);
+     c->OutOfSyncErrorCount = 0;
+     if (c->DeviceInitialized) return STATUS_SUCCESS;
++    BtCheckpoint(c, 1, STATUS_PENDING);
+     status = WdfIoTargetStart(c->IoTargetSerial);
++    BtCheckpoint(c, 2, status);
+     if (!NT_SUCCESS(status)) return status;
+     status = DeviceEnable(Device, TRUE);
++    BtCheckpoint(c, 3, status);
+     if (!NT_SUCCESS(status)) return status;
+     c->DeviceInitialized = DeviceInitialize(c, c->IoTargetSerial, c->RequestIoctlSync, TRUE);
+     if (!c->DeviceInitialized) return c->BtStatus;
+@@ -1026,6 +1029,7 @@ FdoWriteDeviceIO(WDFREQUEST Request, WDFDEVICE Device, PFDO_EXTENSION c,
+             prefix[13], prefix[14], prefix[15], prefix[16], prefix[17], prefix[18], prefix[19]));
+     }
+ #endif
++    BtRing(Hci->Type == HciPacketCommand ? 2 : 3, Hci->Data, Hci->DataLen, c);
+     WDF_OBJECT_ATTRIBUTES_INIT_CONTEXT_TYPE(&attributes, BT_WRITE_CONTEXT);
+     status = WdfObjectAllocateContext(Request, &attributes, &context);
+     if (!NT_SUCCESS(status)) return status;
+diff --git a/cyw-bluetooth/device.c b/cyw-bluetooth/device.c
+index b542963..2a0f0e7 100644
+--- a/cyw-bluetooth/device.c
++++ b/cyw-bluetooth/device.c
+@@ -32,6 +32,47 @@ VOID BtCheckpoint(PFDO_EXTENSION c, ULONG Stage, NTSTATUS Status)
+     DoTrace(LEVEL_INFO, TFLAG_IO, ("Stage %lu status %!STATUS! firmware commands %lu",
+         Stage, Status, c->BtFirmwareCommands));
+ }
++/* Packet ring for diagnosis: last 32 packets, flushed to the registry on a disconnect event. */
++static UCHAR g_Ring[32][16];
++static volatile LONG g_RingIdx, g_RingBusy;
++static PFDO_EXTENSION g_RingC;
++static VOID BtRingWork(PDEVICE_OBJECT DeviceObject, PVOID Context)
++{
++    PIO_WORKITEM item = (PIO_WORKITEM)Context;
++    PFDO_EXTENSION c = g_RingC;
++    WDFKEY key;
++    UCHAR blob[4 + sizeof(g_Ring) + 4];
++    DECLARE_CONST_UNICODE_STRING(name, L"BluetoothRing");
++    UNREFERENCED_PARAMETER(DeviceObject);
++    RtlCopyMemory(blob, (const void *)&g_RingIdx, 4);
++    RtlCopyMemory(blob + 4, g_Ring, sizeof(g_Ring));
++    RtlCopyMemory(blob + 4 + sizeof(g_Ring), &c->OutOfSyncErrorCount, 4);
++    if (NT_SUCCESS(WdfDeviceOpenRegistryKey(c->WdfDevice, PLUGPLAY_REGKEY_DEVICE,
++        KEY_SET_VALUE, WDF_NO_OBJECT_ATTRIBUTES, &key))) {
++        (void)WdfRegistryAssignValue(key, &name, REG_BINARY, sizeof(blob), blob);
++        WdfRegistryClose(key);
++    }
++    IoFreeWorkItem(item);
++    InterlockedExchange(&g_RingBusy, 0);
++}
++VOID BtRing(UCHAR Dir, const UCHAR *Data, ULONG Length, PFDO_EXTENSION c)
++{
++    LONG i = InterlockedIncrement(&g_RingIdx);
++    UCHAR *e = g_Ring[i & 31];
++    ULONG n = Length < 14 ? Length : 14, k;
++    BOOLEAN flush;
++    e[0] = Dir; e[1] = (UCHAR)Length;
++    for (k = 0; k < n; ++k) e[2 + k] = Data[k];
++    for (; k < 14; ++k) e[2 + k] = 0;
++    g_RingC = c;
++    /* Dir 0 event, 1 acl in, 2 command out, 3 acl out, 4 stream error */
++    flush = (Dir == 0 && Length && Data[0] == 0x05) || Dir == 4 || (i % 16) == 0;
++    if (flush && !InterlockedCompareExchange(&g_RingBusy, 1, 0)) {
++        PIO_WORKITEM item = IoAllocateWorkItem(WdfDeviceWdmGetDeviceObject(c->WdfDevice));
++        if (item) IoQueueWorkItem(item, BtRingWork, DelayedWorkQueue, item);
++        else InterlockedExchange(&g_RingBusy, 0);
++    }
++}
+ static NTSTATUS BtIoctl(WDFIOTARGET Target, ULONG Code, PVOID Input, ULONG Length)
+ {
+     WDF_MEMORY_DESCRIPTOR input;
+@@ -159,15 +200,20 @@ NTSTATUS DeviceEnable(WDFDEVICE Device, BOOLEAN Enabled)
+     // drive_rts_on_open sequence for brcm,bcm43438-bt.
+     if (Enabled) {
+         status = BtIoctl(c->IoTargetSerial, IOCTL_SERIAL_SET_HANDFLOW, &flow, sizeof(flow));
++        BtCheckpoint(c, 4, status);
+         if (!NT_SUCCESS(status)) return status;
+     }
+     status = BtPin(c, 0);
++    if (Enabled) BtCheckpoint(c, 5, status);
+     if (!NT_SUCCESS(status)) return status;
+-    BtDelay(50);
++    // Hold BT_REG_ON low long enough for the chip to fully power down; a short pulse
++    // can leave firmware from the previous run alive, at a different baud rate.
++    BtDelay(Enabled ? 400 : 50);
+     if (Enabled) {
+         status = BtPin(c, 1);
++        BtCheckpoint(c, 6, status);
+         if (NT_SUCCESS(status)) {
+-            BtDelay(150);
++            BtDelay(300);
+             flow.FlowReplace = SERIAL_RTS_HANDSHAKE;
+             status = BtIoctl(c->IoTargetSerial, IOCTL_SERIAL_SET_HANDFLOW, &flow, sizeof(flow));
+         }
+@@ -188,7 +234,9 @@ BOOLEAN DeviceInitialize(PFDO_EXTENSION c, WDFIOTARGET Target, WDFREQUEST Reques
+     ULONG size = 0, offset = 0, stage = 40;
+     SERIAL_BAUD_RATE baud = {115200};
+     SERIAL_LINE_CONTROL line = {STOP_BIT_1, NO_PARITY, 8};
+-    SERIAL_HANDFLOW flow = {SERIAL_CTS_HANDSHAKE, SERIAL_RTS_HANDSHAKE, 0, 0};
++    // The module's CTS line never asserts on this board, so CTS gating would hold
++    // every command in the UART FIFO. Keep RTS handshaking, ignore CTS.
++    SERIAL_HANDFLOW flow = {0, SERIAL_RTS_HANDSHAKE, 0, 0};
+     SERIAL_TIMEOUTS timeouts = {0};
+     ULONG purge = SERIAL_PURGE_RXCLEAR | SERIAL_PURGE_TXCLEAR;
+     NTSTATUS status;
+@@ -203,7 +251,32 @@ BOOLEAN DeviceInitialize(PFDO_EXTENSION c, WDFIOTARGET Target, WDFREQUEST Reques
+     status = BtIoctl(Target, IOCTL_SERIAL_SET_TIMEOUTS, &timeouts, sizeof(timeouts)); if (!NT_SUCCESS(status)) goto Done;
+     status = BtIoctl(Target, IOCTL_SERIAL_PURGE, &purge, sizeof(purge)); if (!NT_SUCCESS(status)) goto Done;
+     stage = 50; BtCheckpoint(c, stage, STATUS_PENDING);
+-    status = BtCommand(Target, reset, sizeof(reset), event, &size); if (!NT_SUCCESS(status)) goto Done;
++    {
++        // A stray byte (0xff) can arrive when the modem lines change after power-up.
++        // Let the line settle, flush, and retry the reset a few times.
++        ULONG attempt;
++        for (attempt = 0; attempt < 4; ++attempt) {
++            (void)BtIoctl(Target, IOCTL_SERIAL_PURGE, &purge, sizeof(purge));
++            BtDelay(50);
++            status = BtCommand(Target, reset, sizeof(reset), event, &size);
++            if (NT_SUCCESS(status)) break;
++            {
++                /* record: attempt status, queue sizes, modem lines */
++                SERIAL_STATUS st = {0}; ULONG modem = 0xEEEEEEEE; ULONG rec[4];
++                WDF_MEMORY_DESCRIPTOR o1, o2;
++                WDF_REQUEST_SEND_OPTIONS opt;
++                WDF_MEMORY_DESCRIPTOR_INIT_BUFFER(&o1, &st, sizeof(st));
++                WDF_MEMORY_DESCRIPTOR_INIT_BUFFER(&o2, &modem, sizeof(modem));
++                WDF_REQUEST_SEND_OPTIONS_INIT(&opt, WDF_REQUEST_SEND_OPTION_TIMEOUT);
++                WDF_REQUEST_SEND_OPTIONS_SET_TIMEOUT(&opt, WDF_REL_TIMEOUT_IN_SEC(1));
++                (void)WdfIoTargetSendIoctlSynchronously(Target, NULL, IOCTL_SERIAL_GET_COMMSTATUS, NULL, &o1, &opt, NULL);
++                (void)WdfIoTargetSendIoctlSynchronously(Target, NULL, IOCTL_SERIAL_GET_MODEMSTATUS, NULL, &o2, &opt, NULL);
++                rec[0] = (ULONG)status; rec[1] = st.AmountInInQueue; rec[2] = st.AmountInOutQueue; rec[3] = modem;
++                BtRing(5, (const UCHAR *)rec, sizeof(rec), c);
++            }
++        }
++        if (!NT_SUCCESS(status)) goto Done;
++    }
+     // The BCM ROM acknowledges reset before it can accept the next command.
+     // Match btbcm_reset()'s post-completion settling interval.
+     BtDelay(100);
+diff --git a/cyw-bluetooth/driver.h b/cyw-bluetooth/driver.h
+index 396165d..e2f3716 100644
+--- a/cyw-bluetooth/driver.h
++++ b/cyw-bluetooth/driver.h
+@@ -518,6 +518,7 @@ ReadH4Packet(_In_ PUART_READ_CONTEXT _ReadContext,
+ //
+ 
+ VOID BtCheckpoint(PFDO_EXTENSION Context, ULONG Stage, NTSTATUS Status);
++VOID BtRing(UCHAR Dir, const UCHAR *Data, ULONG Length, PFDO_EXTENSION Context);
+ 
+ VOID
+ DeviceQueryDeviceParameters(_In_ WDFDRIVER  _Driver);
+diff --git a/cyw-bluetooth/io.c b/cyw-bluetooth/io.c
+index 9957515..d81ab06 100644
+--- a/cyw-bluetooth/io.c
++++ b/cyw-bluetooth/io.c
+@@ -112,6 +112,7 @@ ReadH4PacketComplete(
+     _FdoExtension->LastPacketLength = _BufferLength;
+ #endif
+ 
++    BtRing(_Type == (UCHAR) HciPacketEvent ? 0 : 1, _Buffer, _BufferLength, _FdoExtension);
+     if (_Type == (UCHAR) HciPacketEvent)
+     {
+         Status = ReadRequestComplete(_FdoExtension,
+@@ -283,6 +284,7 @@ Return Value:
+         if (!NT_SUCCESS(Status))
+         {
+             FdoExtension->OutOfSyncErrorCount++;
++            { UCHAR bad[2] = { OutBuffer ? *OutBuffer : 0, (UCHAR)BytesRead }; BtRing(4, bad, 2, FdoExtension); }
+             DoTrace(LEVEL_ERROR, TFLAG_IO, (" ====> [%d] 0x%x  <=====",
+                     FdoExtension->OutOfSyncErrorCount,
+                     *OutBuffer));

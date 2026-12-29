@@ -1,0 +1,23 @@
+diff --git a/bcm2712-uart/driver.c b/bcm2712-uart/driver.c
+index 5e53889..762c512 100644
+--- a/bcm2712-uart/driver.c
++++ b/bcm2712-uart/driver.c
+@@ -497,14 +497,16 @@ NTSTATUS UartControl(WDFDEVICE Device, WDFREQUEST Request, size_t OutLength, siz
+     }
+     case IOCTL_SERIAL_SET_HANDFLOW: {
+         PSERIAL_HANDFLOW flow = input;
+-        if (flow->ControlHandShake != SERIAL_CTS_HANDSHAKE ||
++        // Diagnosis build: also allow CTS gating to be switched off.
++        if ((flow->ControlHandShake != SERIAL_CTS_HANDSHAKE && flow->ControlHandShake != 0) ||
+             (flow->FlowReplace != 0 && flow->FlowReplace != SERIAL_RTS_CONTROL &&
+              flow->FlowReplace != SERIAL_RTS_HANDSHAKE))
+             status = STATUS_NOT_SUPPORTED;
+         else {
+             // CTS remains automatic; RTS may be held deasserted while a
+             // Bluetooth client resets its controller (normal boot strap).
+-            c->Flow = *flow; c->Control |= UART_AFE;
++            c->Flow = *flow;
++            if (flow->ControlHandShake) c->Control |= UART_AFE; else c->Control &= ~UART_AFE;
+             if (flow->FlowReplace) c->Control |= UART_RTS;
+             else c->Control &= ~UART_RTS;
+             UartInterruptMask(c);

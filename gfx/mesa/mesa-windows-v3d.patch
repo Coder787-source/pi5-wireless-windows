@@ -81,7 +81,7 @@ index 229754c..75f1cf4 100644
  v3d_job_free(struct v3d_context *v3d, struct v3d_job *job)
  {
 diff --git a/src/gallium/drivers/v3d/v3d_resource.c b/src/gallium/drivers/v3d/v3d_resource.c
-index 33df0d0..287c8b6 100644
+index 33df0d0..0090431 100644
 --- a/src/gallium/drivers/v3d/v3d_resource.c
 +++ b/src/gallium/drivers/v3d/v3d_resource.c
 @@ -41,6 +41,12 @@
@@ -153,6 +153,31 @@ index 33df0d0..287c8b6 100644
                  break;
          default:
                  mesa_loge("Attempt to import unsupported handle type %d",
+@@ -1211,3 +1225,24 @@ v3d_resource_context_init(struct pipe_context *pctx)
+         pctx->generate_mipmap = v3d_generate_mipmap;
+         pctx->flush_resource = v3d_flush_resource;
+ }
++
++#ifdef _WIN32
++/* For the Direct3D layer, which shares pictures with Windows. */
++uint64_t pi5_resource_writes(struct pipe_resource *resource);
++uint32_t pi5_resource_address(struct pipe_resource *resource, uint32_t *stride);
++
++/* Changes whenever the GPU or CPU writes the picture. */
++uint64_t
++pi5_resource_writes(struct pipe_resource *resource)
++{
++        return v3d_resource(resource)->writes;
++}
++
++uint32_t
++pi5_resource_address(struct pipe_resource *resource, uint32_t *stride)
++{
++        struct v3d_resource *rsc = v3d_resource(resource);
++        *stride = rsc->slices[0].stride;
++        return rsc->bo->offset + rsc->slices[0].offset;
++}
++#endif
 diff --git a/src/gallium/drivers/v3d/v3d_screen.c b/src/gallium/drivers/v3d/v3d_screen.c
 index ac7b2bf..fc8a17c 100644
 --- a/src/gallium/drivers/v3d/v3d_screen.c
@@ -346,10 +371,18 @@ index 4697c86..69a67ba 100644
  #else
  #define LOG_ENTRYPOINT() (void)0
 diff --git a/src/gallium/frontends/d3d10umd/Device.cpp b/src/gallium/frontends/d3d10umd/Device.cpp
-index c4014ce..08f9ccf 100644
+index c4014ce..c58231f 100644
 --- a/src/gallium/frontends/d3d10umd/Device.cpp
 +++ b/src/gallium/frontends/d3d10umd/Device.cpp
-@@ -912,6 +912,33 @@ CalcPrivateDeviceSize(D3D10DDI_HADAPTER hAdapter,                          // IN
+@@ -52,6 +52,7 @@
+ #include "gallium/winsys/yttrium/gdi/yttrium_gdi_public.h"
+ #include "frontend/winsys_handle.h"
+ #include "virtio/wddm/viogpu_wddm_driver.h"
++#include "Pi5Share.h"
+ 
+ EXTERN_C struct pipe_screen *
+ d3d10_create_screen(gdikmt_device *device);
+@@ -912,6 +913,39 @@ CalcPrivateDeviceSize(D3D10DDI_HADAPTER hAdapter,                          // IN
     return sizeof(Device);
  }
  
@@ -357,25 +390,31 @@ index c4014ce..08f9ccf 100644
 +static void
 +Pi5DestroyContext(Device *pDevice)
 +{
-+   if (!pDevice->pi5_context)
++   if (!pDevice->pi5_context.hContext)
 +      return;
 +   D3DDDICB_DESTROYCONTEXT destroy = {};
-+   destroy.hContext = pDevice->pi5_context;
++   destroy.hContext = pDevice->pi5_context.hContext;
 +   pDevice->device.KTCallbacks.pfnDestroyContextCb(pDevice->device.hRTDevice, &destroy);
-+   pDevice->pi5_context = NULL;
++   memset(&pDevice->pi5_context, 0, sizeof pDevice->pi5_context);
 +}
 +#endif
 +
 +#ifdef PI5_V3D
-+/* Diagnosis switches: 1 = no kernel context, 2 = only basic format flags,
-+ * 4 = no multisampling. */
-+static unsigned
++/* How multisampling and format support are reported; PI5_MESA_TEST overrides.
++ * 1 = no kernel context, 2 = only the format flags of Direct3D 10,
++ * 4 = no multisampling, 8 = offer 2x as well and give it 4x,
++ * 16 = no multisampling for 128-bit formats, 32 = one quality level for 1x,
++ * 64 = do not claim drawing to formats the GPU cannot draw to. */
++unsigned
 +Pi5TestFlags()
 +{
-+   char value[4];
-+   DWORD n = GetEnvironmentVariableA("PI5_MESA_TEST", value, sizeof value);
-+   /* Multisampling is not offered yet: Windows rejects the current answers. */
-+   return n == 1 && value[0] >= '0' && value[0] <= '7' ? value[0] - '0' : 6;
++   static int flags = -1;
++   if (flags < 0) {
++      char value[8];
++      DWORD n = GetEnvironmentVariableA("PI5_MESA_TEST", value, sizeof value);
++      flags = n && n < sizeof value ? atoi(value) : 2;
++   }
++   return flags;
 +}
 +#endif
 +
@@ -383,7 +422,7 @@ index c4014ce..08f9ccf 100644
  /*
   * ----------------------------------------------------------------------
   *
-@@ -930,6 +957,8 @@ CreateDevice(D3D10DDI_HADAPTER hAdapter,                 // IN
+@@ -930,6 +964,8 @@ CreateDevice(D3D10DDI_HADAPTER hAdapter,                 // IN
     LOG_ENTRYPOINT();
  
  
@@ -392,13 +431,14 @@ index c4014ce..08f9ccf 100644
     switch (pCreateData->Interface) {
     case D3D10_0_DDI_INTERFACE_VERSION:
     case D3D10_0_x_DDI_INTERFACE_VERSION:
-@@ -978,6 +1007,21 @@ CreateDevice(D3D10DDI_HADAPTER hAdapter,                 // IN
+@@ -978,6 +1014,22 @@ CreateDevice(D3D10DDI_HADAPTER hAdapter,                 // IN
     if (FAILED(residency_hr))
        return residency_hr;
  
 +#ifdef PI5_V3D
 +   /* Mesa submits through its own escape, but the runtime expects a hardware
 +    * device to own a kernel context. */
++   list_inithead(&pDevice->pi5_shares);
 +   if (!(Pi5TestFlags() & 1)) {
 +      D3DDDICB_CREATECONTEXT context = {};
 +      context.EngineAffinity = 1;
@@ -407,14 +447,14 @@ index c4014ce..08f9ccf 100644
 +      DebugPrintf("CreateContext 0x%08x\n", (unsigned)context_hr);
 +      if (FAILED(context_hr))
 +         return context_hr;
-+      pDevice->pi5_context = context.hContext;
++      pDevice->pi5_context = context;
 +   }
 +#endif
 +
     pDevice->hRTCoreLayer = pCreateData->hRTCoreLayer;
     pDevice->UMCallbacks = *pCreateData->pUMCallbacks;
  
-@@ -990,6 +1034,9 @@ CreateDevice(D3D10DDI_HADAPTER hAdapter,                 // IN
+@@ -990,6 +1042,9 @@ CreateDevice(D3D10DDI_HADAPTER hAdapter,                 // IN
        yttrium_gdi_user_logf("d3d10umd: CreateDevice failed to create pipe screen hAdapter=%p hDevice=%p\n",
                              hAdapter.pDrvPrivate,
                              pCreateData->hDrvDevice.pDrvPrivate);
@@ -424,7 +464,7 @@ index c4014ce..08f9ccf 100644
        pDevice->device.base.destroy(&pDevice->device.base);
        mtx_destroy(&pDevice->CreateResourceMtx);
        return E_FAIL;
-@@ -1003,6 +1050,9 @@ CreateDevice(D3D10DDI_HADAPTER hAdapter,                 // IN
+@@ -1003,6 +1058,9 @@ CreateDevice(D3D10DDI_HADAPTER hAdapter,                 // IN
                              pCreateData->hDrvDevice.pDrvPrivate,
                              screen);
        screen->destroy(screen);
@@ -434,7 +474,7 @@ index c4014ce..08f9ccf 100644
        pDevice->device.base.destroy(&pDevice->device.base);
        mtx_destroy(&pDevice->CreateResourceMtx);
        return E_FAIL;
-@@ -1018,6 +1068,9 @@ CreateDevice(D3D10DDI_HADAPTER hAdapter,                 // IN
+@@ -1018,6 +1076,9 @@ CreateDevice(D3D10DDI_HADAPTER hAdapter,                 // IN
                              pipe);
        pipe->destroy(pipe);
        screen->destroy(screen);
@@ -444,7 +484,7 @@ index c4014ce..08f9ccf 100644
        pDevice->device.base.destroy(&pDevice->device.base);
        mtx_destroy(&pDevice->CreateResourceMtx);
        return E_FAIL;
-@@ -1051,6 +1104,9 @@ CreateDevice(D3D10DDI_HADAPTER hAdapter,                 // IN
+@@ -1051,6 +1112,9 @@ CreateDevice(D3D10DDI_HADAPTER hAdapter,                 // IN
        cso_destroy_context(cso);
        pipe->destroy(pipe);
        screen->destroy(screen);
@@ -454,7 +494,22 @@ index c4014ce..08f9ccf 100644
        pDevice->device.base.destroy(&pDevice->device.base);
        mtx_destroy(&pDevice->CreateResourceMtx);
        return E_FAIL;
-@@ -1472,6 +1528,9 @@ DestroyDevice(D3D10DDI_HDEVICE hDevice)   // IN
+@@ -1374,6 +1438,14 @@ CreateDevice(D3D10DDI_HADAPTER hAdapter,                 // IN
+          _RotateResourceIdentities;
+       pCreateData->DXGIBaseDDI.pDXGIDDIBaseFunctions->pfnBlt =
+          _Blt;
++#ifdef PI5_V3D
++      /* The Windows 7 interfaces have one more entry, which must be filled. */
++      if (pCreateData->Interface == D3D10_0_7_DDI_INTERFACE_VERSION ||
++          pCreateData->Interface == D3D10_1_7_DDI_INTERFACE_VERSION ||
++          pCreateData->Interface == D3D11_0_7_DDI_INTERFACE_VERSION)
++         pCreateData->DXGIBaseDDI.pDXGIDDIBaseFunctions2->pfnResolveSharedResource =
++            _ResolveSharedResource;
++#endif
+    }
+ 
+    return S_OK;
+@@ -1472,6 +1544,9 @@ DestroyDevice(D3D10DDI_HDEVICE hDevice)   // IN
                   pDevice, NULL, 0, 0, 0,
                   (uint64_t)(uintptr_t)pDevice->screen);
     pDevice->screen->destroy(pDevice->screen);
@@ -464,7 +519,17 @@ index c4014ce..08f9ccf 100644
     pDevice->device.base.destroy(&pDevice->device.base);
     ResourceEvent(RESOURCE_EVENT_DEVICE_DESTROY_END,
                   (uint64_t)(uintptr_t)hDevice.pDrvPrivate,
-@@ -1870,8 +1929,8 @@ is_logic_op_format_supported(DXGI_FORMAT format)
+@@ -1571,6 +1646,9 @@ FlushDevice(D3D10DDI_HDEVICE hDevice)
+ 
+    yttrium_gdi_flush_labeled(pipe, NULL, 0,
+                              "D3D10 DDI Flush");
++#ifdef PI5_V3D
++   Pi5SharePublishAll(device);
++#endif
+    return true;
+ }
+ 
+@@ -1870,8 +1948,8 @@ is_logic_op_format_supported(DXGI_FORMAT format)
  }
  #endif
  
@@ -475,7 +540,7 @@ index c4014ce..08f9ccf 100644
                     DXGI_FORMAT Format,       // IN
                     __out UINT *pFormatCaps)  // OUT
  {
-@@ -1973,6 +2032,24 @@ CheckFormatSupport(D3D10DDI_HDEVICE hDevice, // IN
+@@ -1973,6 +2051,45 @@ CheckFormatSupport(D3D10DDI_HDEVICE hDevice, // IN
     }
  }
  
@@ -489,7 +554,28 @@ index c4014ce..08f9ccf 100644
 +   if (Pi5TestFlags() & 2)
 +      *pFormatCaps &= D3D10_DDI_FORMAT_SUPPORT_SHADER_SAMPLE |
 +                      D3D10_DDI_FORMAT_SUPPORT_RENDERTARGET |
-+                      D3D10_DDI_FORMAT_SUPPORT_BLENDABLE;
++                      D3D10_DDI_FORMAT_SUPPORT_BLENDABLE |
++                      D3D10_DDI_FORMAT_SUPPORT_MULTISAMPLE_RENDERTARGET |
++                      D3D10_DDI_FORMAT_SUPPORT_MULTISAMPLE_LOAD;
++   if (*pFormatCaps & D3D10_DDI_FORMAT_SUPPORT_RENDERTARGET) {
++      /* Direct3D requires drawing to a few signed formats that this GPU lacks.
++       * Creating one as a target fails, but Windows wants every drawable
++       * member of a format family to have the same multisampling. */
++      struct pipe_screen *screen = CastDevice(hDevice)->pipe->screen;
++      const bool drawable = is_format_supported_with_fallback(
++         screen, FormatTranslate(Format, false), PIPE_TEXTURE_2D, 0, 0,
++         PIPE_BIND_RENDER_TARGET);
++      if (!drawable && (Pi5TestFlags() & 64))
++         *pFormatCaps &= ~(D3D10_DDI_FORMAT_SUPPORT_RENDERTARGET |
++                           D3D10_DDI_FORMAT_SUPPORT_BLENDABLE);
++      else
++         *pFormatCaps |= D3D10_DDI_FORMAT_SUPPORT_MULTISAMPLE_RENDERTARGET |
++                         D3D10_DDI_FORMAT_SUPPORT_MULTISAMPLE_LOAD;
++   }
++   if ((Pi5TestFlags() & 16) && Format >= DXGI_FORMAT_R32G32B32A32_TYPELESS &&
++       Format <= DXGI_FORMAT_R32G32B32A32_SINT)
++      *pFormatCaps &= ~(D3D10_DDI_FORMAT_SUPPORT_MULTISAMPLE_RENDERTARGET |
++                        D3D10_DDI_FORMAT_SUPPORT_MULTISAMPLE_LOAD);
 +   if (Pi5TestFlags() & 4)
 +      *pFormatCaps &= ~(D3D10_DDI_FORMAT_SUPPORT_MULTISAMPLE_RENDERTARGET |
 +                        D3D10_DDI_FORMAT_SUPPORT_MULTISAMPLE_LOAD);
@@ -500,13 +586,18 @@ index c4014ce..08f9ccf 100644
  
  /*
   * ----------------------------------------------------------------------
-@@ -1993,6 +2070,16 @@ CheckMultisampleQualityLevels(D3D10DDI_HDEVICE hDevice,        // IN
+@@ -1993,6 +2110,21 @@ CheckMultisampleQualityLevels(D3D10DDI_HDEVICE hDevice,        // IN
                                __out UINT *pNumQualityLevels)   // OUT
  {
     *pNumQualityLevels = 0;
 +#ifdef PI5_V3D
 +   DebugPrintf("multisample format %u count %u\n", (unsigned)Format, SampleCount);
-+   if (Pi5TestFlags() & 4) {
++   if ((Pi5TestFlags() & 16) && Format >= DXGI_FORMAT_R32G32B32A32_TYPELESS &&
++       Format <= DXGI_FORMAT_R32G32B32A32_SINT && SampleCount > 1)
++      return;
++   if ((Pi5TestFlags() & 8) && SampleCount == 2)
++      SampleCount = 4;
++   if (((Pi5TestFlags() & 32) && SampleCount == 1) || (Pi5TestFlags() & 4)) {
 +      UINT caps;
 +      CheckFormatSupportImpl(hDevice, Format, &caps);
 +      *pNumQualityLevels =
@@ -517,6 +608,116 @@ index c4014ce..08f9ccf 100644
  
     if (!IsYttriumMsaaFormat(Format) ||
         IsYttriumMsaaDepthStencilLoadOnlyFormat(Format) ||
+@@ -2005,6 +2137,17 @@ CheckMultisampleQualityLevels(D3D10DDI_HDEVICE hDevice,        // IN
+ 
+    if (IsYttriumMsaaFormatSupported(pipe->screen, Format, SampleCount))
+       *pNumQualityLevels = 1;
++#ifdef PI5_V3D
++   if (SampleCount == 4 && !*pNumQualityLevels) {
++      UINT caps;
++      CheckFormatSupport(hDevice, Format, &caps);
++      if (caps & D3D10_DDI_FORMAT_SUPPORT_MULTISAMPLE_RENDERTARGET)
++         *pNumQualityLevels = 1;
++   }
++#endif
++#ifdef PI5_V3D
++   DebugPrintf("multisample answer %u\n", *pNumQualityLevels);
++#endif
+ }
+ 
+ 
+diff --git a/src/gallium/frontends/d3d10umd/DxgiFns.cpp b/src/gallium/frontends/d3d10umd/DxgiFns.cpp
+index 6171aa8..b28edd5 100644
+--- a/src/gallium/frontends/d3d10umd/DxgiFns.cpp
++++ b/src/gallium/frontends/d3d10umd/DxgiFns.cpp
+@@ -51,6 +51,7 @@
+ #include "pipe/p_state.h"
+ #include "util/u_inlines.h"
+ #include "gallium/winsys/yttrium/gdi/yttrium_gdi_public.h"
++#include "Pi5Share.h"
+ 
+ static const char *
+ dxgi_screen_name(Device *device)
+@@ -152,6 +153,11 @@ _Present(DXGI_DDI_ARG_PRESENT *pPresentData)
+    Resource *pSrcResource = CastResource(pPresentData->hSurfaceToPresent);
+    const bool yttrium_screen = dxgi_is_yttrium_screen(device);
+    Resource *pDstResource = CastResource(pPresentData->hDstResource);
++#ifdef PI5_V3D
++   return Pi5SharePresent(device, pSrcResource,
++                          pPresentData->hDstResource ? pDstResource : NULL,
++                          pPresentData->pDXGIContext);
++#endif
+    D3DKMT_HANDLE src_alloc = 0;
+    D3DKMT_HANDLE dst_alloc = 0;
+    HRESULT present_result = S_OK;
+@@ -496,6 +502,13 @@ _RotateResourceIdentities(DXGI_DDI_ARG_ROTATE_RESOURCE_IDENTITIES *RotateResourc
+ 
+    Resource *lastResource = CastResource(hResources[NumResources - 1]);
+    lastResource->resource = firstResource;
++#ifdef PI5_V3D
++   /* The Windows allocations move with the pictures. */
++   Pi5Share *firstShare = CastResource(hResources[0])->pi5_share;
++   for (UINT i = 0; i < NumResources - 1; ++i)
++      CastResource(hResources[i])->pi5_share = CastResource(hResources[i + 1])->pi5_share;
++   lastResource->pi5_share = firstShare;
++#endif
+ 
+    if (framebuffer_rotated)
+       device->pipe->set_framebuffer_state(device->pipe, &device->fb);
+@@ -576,6 +589,10 @@ _Blt(DXGI_DDI_ARG_BLT *Blt)
+                               src_level,
+                               &src_box);
+ 
++#ifdef PI5_V3D
++   pipe->flush(pipe, NULL, 0);
++   Pi5SharePublishAll(device);
++#endif
+    if (Blt->Flags.Present) {
+       dxgi_flush_frontbuffer(device, dst_resource, dst_level, dst_layer, NULL);
+    }
+@@ -598,6 +615,10 @@ _ResolveSharedResource(DXGI_DDI_ARG_RESOLVESHAREDRESOURCE *Resolve)
+    if (!device || !device->pipe || !resource || !resource->resource)
+       return E_INVALIDARG;
+ 
++#ifdef PI5_V3D
++   device->pipe->flush(device->pipe, NULL, 0);
++   Pi5SharePublishAll(device);
++#endif
+    if (dxgi_is_yttrium_screen(device)) {
+       if (!yttrium_gdi_flush_handoff(device->pipe,
+                                       "DXGI resolve shared resource"))
+@@ -667,6 +688,10 @@ _Blt1(DXGI_DDI_ARG_BLT1 *Blt)
+                               src_level,
+                               &src_box);
+ 
++#ifdef PI5_V3D
++   pipe->flush(pipe, NULL, 0);
++   Pi5SharePublishAll(device);
++#endif
+    if (Blt->Flags.Present) {
+       dxgi_flush_frontbuffer(device, dst_resource, dst_level, dst_layer, NULL);
+    }
+diff --git a/src/gallium/frontends/d3d10umd/Format.cpp b/src/gallium/frontends/d3d10umd/Format.cpp
+index 75ffe37..23f520e 100644
+--- a/src/gallium/frontends/d3d10umd/Format.cpp
++++ b/src/gallium/frontends/d3d10umd/Format.cpp
+@@ -176,13 +176,13 @@ FormatTranslate(DXGI_FORMAT Format, BOOL depth)
+    case DXGI_FORMAT_R8_TYPELESS:
+       return PIPE_FORMAT_R8_UNORM;
+    case DXGI_FORMAT_R32G32B32A32_TYPELESS:
+-      return PIPE_FORMAT_R32G32B32A32_UNORM;
++      return PIPE_FORMAT_R32G32B32A32_FLOAT;
+    case DXGI_FORMAT_R32G32B32_TYPELESS:
+-      return PIPE_FORMAT_R32G32B32_UNORM;
++      return PIPE_FORMAT_R32G32B32_FLOAT;
+    case DXGI_FORMAT_R16G16B16A16_TYPELESS:
+       return PIPE_FORMAT_R16G16B16A16_UNORM;
+    case DXGI_FORMAT_R32G32_TYPELESS:
+-      return PIPE_FORMAT_R32G32_UNORM;
++      return PIPE_FORMAT_R32G32_FLOAT;
+    case DXGI_FORMAT_R8G8_TYPELESS:
+       return PIPE_FORMAT_R8G8_UNORM;
+    case DXGI_FORMAT_R16_TYPELESS:
 diff --git a/src/gallium/frontends/d3d10umd/OutputMerger.cpp b/src/gallium/frontends/d3d10umd/OutputMerger.cpp
 index b6ede53..f8583a2 100644
 --- a/src/gallium/frontends/d3d10umd/OutputMerger.cpp
@@ -531,21 +732,598 @@ index b6ede53..f8583a2 100644
  }
  
  static void
+diff --git a/src/gallium/frontends/d3d10umd/Pi5Share.cpp b/src/gallium/frontends/d3d10umd/Pi5Share.cpp
+new file mode 100644
+index 0000000..defdf0f
+--- /dev/null
++++ b/src/gallium/frontends/d3d10umd/Pi5Share.cpp
+@@ -0,0 +1,387 @@
++/* See Pi5Share.h. */
++#ifdef PI5_V3D
++
++#include "State.h"
++#include "Pi5Share.h"
++#include "Debug.h"
++#include "Format.h"
++#include "util/u_inlines.h"
++
++EXTERN_C int pi5_status_alloc(volatile uint32_t **cpu, uint32_t *gpu);
++EXTERN_C void pi5_status_free(int slot);
++EXTERN_C uint64_t pi5_resource_writes(struct pipe_resource *resource);
++EXTERN_C uint32_t pi5_resource_address(struct pipe_resource *resource, uint32_t *stride);
++
++#define PI5_UMD_MAGIC 0x55443550u
++#define PI5_UMD_ABI 21u
++#define PI5_MESA_COPY 6u
++#define PI5_RESOURCE_DISPLAYABLE 0x20000u
++#define PI5_ALLOCATION_GPU_ONLY 1u
++#define PI5_MISC_SHARED 0x102u         /* shared, or shared with a keyed mutex */
++#define PI5_MISC_ALLOWED 0x10au        /* what the kernel driver accepts */
++
++struct Pi5MesaCopyCommand {
++   uint32_t Magic, Version, Bytes, Operation;
++   uint32_t Allocation, FromAllocation, Address, Pitch, Width, Height;
++   uint32_t StatusAddress, Serial;
++};
++
++/* The kernel driver stores 32-bit colour. sRGB and typeless names share it. */
++static DXGI_FORMAT
++Pi5BaseFormat(DXGI_FORMAT format)
++{
++   switch (format) {
++   case DXGI_FORMAT_R8G8B8A8_TYPELESS:
++   case DXGI_FORMAT_R8G8B8A8_UNORM:
++   case DXGI_FORMAT_R8G8B8A8_UNORM_SRGB:
++      return DXGI_FORMAT_R8G8B8A8_UNORM;
++   case DXGI_FORMAT_B8G8R8A8_TYPELESS:
++   case DXGI_FORMAT_B8G8R8A8_UNORM:
++   case DXGI_FORMAT_B8G8R8A8_UNORM_SRGB:
++      return DXGI_FORMAT_B8G8R8A8_UNORM;
++   case DXGI_FORMAT_B8G8R8X8_TYPELESS:
++   case DXGI_FORMAT_B8G8R8X8_UNORM:
++   case DXGI_FORMAT_B8G8R8X8_UNORM_SRGB:
++      return DXGI_FORMAT_B8G8R8X8_UNORM;
++   default:
++      return DXGI_FORMAT_UNKNOWN;
++   }
++}
++
++bool
++Pi5ShareNeeded(const D3D10DDIARG_CREATERESOURCE *pCreateResource)
++{
++   return pCreateResource->pPrimaryDesc ||
++          (pCreateResource->MiscFlags & PI5_MISC_SHARED) ||
++          (pCreateResource->BindFlags & D3D10_DDI_BIND_PRESENT);
++}
++
++static void
++Pi5ShareFree(Pi5Share *share)
++{
++   pipe_resource_reference(&share->staging, NULL);
++   if (share->slot >= 0)
++      pi5_status_free(share->slot);
++   free(share);
++}
++
++static Pi5Share *
++Pi5ShareNew(Device *pDevice, Resource *pResource)
++{
++   Pi5Share *share = (Pi5Share *)calloc(1, sizeof *share);
++   if (!share)
++      return NULL;
++   share->texture = pResource->resource;
++   share->published = ~0ull;
++   share->slot = pi5_status_alloc(&share->status, &share->status_address);
++
++   struct pipe_resource templat;
++   memset(&templat, 0, sizeof templat);
++   templat.target = PIPE_TEXTURE_2D;
++   templat.format = pResource->resource->format;
++   templat.width0 = pResource->resource->width0;
++   templat.height0 = pResource->resource->height0;
++   templat.depth0 = templat.array_size = 1;
++   templat.bind = PIPE_BIND_LINEAR | PIPE_BIND_RENDER_TARGET | PIPE_BIND_SAMPLER_VIEW;
++   share->staging = pDevice->screen->resource_create(pDevice->screen, &templat);
++   if (share->slot < 0 || !share->staging) {
++      Pi5ShareFree(share);
++      return NULL;
++   }
++   return share;
++}
++
++static void
++Pi5ShareAdd(Device *pDevice, Resource *pResource, Pi5Share *share, HANDLE hRTResource)
++{
++   pResource->pi5_share = share;
++   pResource->pi5_runtime = hRTResource;
++   list_addtail(&share->list, &pDevice->pi5_shares);
++}
++
++HRESULT
++Pi5ShareCreate(Device *pDevice, Resource *pResource,
++               const D3D10DDIARG_CREATERESOURCE *a, HANDLE hRTResource)
++{
++   const DXGI_FORMAT format = Pi5BaseFormat(a->Format);
++   const UINT width = a->pMipInfoList[0].TexelWidth;
++   const UINT height = a->pMipInfoList[0].TexelHeight;
++   if (a->ResourceDimension != D3D10DDIRESOURCE_TEXTURE2D || a->ArraySize != 1 ||
++       a->MipLevels != 1 || a->SampleDesc.Count != 1 || a->MapFlags ||
++       format == DXGI_FORMAT_UNKNOWN || width > 4096 || height > 4096) {
++      DebugPrintf("share: cannot share format %u %ux%u levels %u array %u samples %u map %x misc %x bind %x\n",
++                  (unsigned)a->Format, width, height, a->MipLevels, a->ArraySize,
++                  a->SampleDesc.Count, a->MapFlags, a->MiscFlags, a->BindFlags);
++      return DXGI_DDI_ERR_UNSUPPORTED;
++   }
++
++   Pi5Share *share = Pi5ShareNew(pDevice, pResource);
++   if (!share)
++      return E_OUTOFMEMORY;
++
++   Pi5AllocationInfo *info = &share->info;
++   info->Version = PI5_UMD_ABI;
++   info->Width = width;
++   info->Height = height;
++   info->Pitch = (width * 4 + 63) & ~63u;
++   info->Bytes = (info->Pitch * height + 4095) & ~4095u;
++   info->Format = format;
++   info->BindFlags = a->BindFlags;
++   info->Dimension = D3D10DDIRESOURCE_TEXTURE2D;
++   info->MiscFlags = a->MiscFlags & PI5_MISC_ALLOWED;
++   info->Levels = 1;
++   if (a->Usage == D3D10_DDI_USAGE_DEFAULT || a->Usage == D3D10_DDI_USAGE_IMMUTABLE)
++      info->PrivateFlags = PI5_ALLOCATION_GPU_ONLY;
++
++   D3DDDI_ALLOCATIONINFO allocation = {};
++   if (a->pPrimaryDesc) {
++      info->MiscFlags |= PI5_RESOURCE_DISPLAYABLE;
++      info->RefreshNumerator = a->pPrimaryDesc->ModeDesc.RefreshRate.Numerator;
++      info->RefreshDenominator = a->pPrimaryDesc->ModeDesc.RefreshRate.Denominator;
++      allocation.Flags.Primary = 1;
++      allocation.VidPnSourceId = a->pPrimaryDesc->VidPnSourceId;
++      a->pPrimaryDesc->DriverFlags = 0;
++   }
++   allocation.pPrivateDriverData = info;
++   allocation.PrivateDriverDataSize = sizeof *info;
++
++   D3DDDICB_ALLOCATE request = {};
++   request.hResource = hRTResource;
++   request.NumAllocations = 1;
++   request.pAllocationInfo = &allocation;
++   request.pPrivateDriverData = info;
++   request.PrivateDriverDataSize = sizeof *info;
++   HRESULT hr = pDevice->device.KTCallbacks.pfnAllocateCb(pDevice->device.hRTDevice, &request);
++   DebugPrintf("share: create %ux%u format %u misc %x bind %x primary %d: 0x%08x allocation %x\n",
++               width, height, (unsigned)a->Format, a->MiscFlags, a->BindFlags,
++               a->pPrimaryDesc != NULL, (unsigned)hr, (unsigned)allocation.hAllocation);
++   if (FAILED(hr) || !allocation.hAllocation) {
++      Pi5ShareFree(share);
++      return FAILED(hr) ? hr : E_FAIL;
++   }
++   share->allocation = allocation.hAllocation;
++   share->kernel_resource = request.hKMResource;
++   Pi5ShareAdd(pDevice, pResource, share, hRTResource);
++   return S_OK;
++}
++
++HRESULT
++Pi5ShareOpen(Device *pDevice, Resource *pResource,
++             const D3D10DDIARG_OPENRESOURCE *a, HANDLE hRTResource)
++{
++   if (a->NumAllocations != 1 || !a->pOpenAllocationInfo ||
++       !a->pOpenAllocationInfo[0].pPrivateDriverData ||
++       a->pOpenAllocationInfo[0].PrivateDriverDataSize != sizeof(Pi5AllocationInfo))
++      return E_INVALIDARG;
++   Pi5AllocationInfo info;
++   memcpy(&info, a->pOpenAllocationInfo[0].pPrivateDriverData, sizeof info);
++   if (info.Version != PI5_UMD_ABI || info.Dimension != D3D10DDIRESOURCE_TEXTURE2D ||
++       info.Levels != 1 || !info.Width || !info.Height || info.Width > 4096 ||
++       info.Height > 4096 || Pi5BaseFormat((DXGI_FORMAT)info.Format) != (DXGI_FORMAT)info.Format) {
++      DebugPrintf("share: cannot open format %u %ux%u levels %u\n",
++                  info.Format, info.Width, info.Height, info.Levels);
++      return DXGI_DDI_ERR_UNSUPPORTED;
++   }
++
++   struct pipe_resource templat;
++   memset(&templat, 0, sizeof templat);
++   templat.target = PIPE_TEXTURE_2D;
++   templat.format = FormatTranslate((DXGI_FORMAT)info.Format, false);
++   templat.width0 = info.Width;
++   templat.height0 = info.Height;
++   templat.depth0 = templat.array_size = 1;
++   templat.bind = PIPE_BIND_RENDER_TARGET | PIPE_BIND_SAMPLER_VIEW;
++   pResource->resource = pDevice->screen->resource_create(pDevice->screen, &templat);
++   if (!pResource->resource)
++      return E_OUTOFMEMORY;
++   Pi5Share *share = Pi5ShareNew(pDevice, pResource);
++   if (!share) {
++      pipe_resource_reference(&pResource->resource, NULL);
++      return E_OUTOFMEMORY;
++   }
++   pResource->Format = (DXGI_FORMAT)info.Format;
++   pResource->MiscFlags = info.MiscFlags;
++   pResource->SampleCount = 1;
++   share->info = info;
++   share->allocation = a->pOpenAllocationInfo[0].hAllocation;
++   share->kernel_resource = a->hKMResource.handle;
++   share->foreign = true;
++   share->epoch = pDevice->pi5_epoch - 1;
++   share->published = pi5_resource_writes(pResource->resource);
++   DebugPrintf("share: open %ux%u format %u misc %x allocation %x\n", info.Width,
++               info.Height, info.Format, info.MiscFlags, (unsigned)share->allocation);
++   Pi5ShareAdd(pDevice, pResource, share, hRTResource);
++   return S_OK;
++}
++
++/* Waits until the kernel driver has finished the last copy of this picture. */
++static bool
++Pi5ShareWait(Pi5Share *share)
++{
++   const ULONGLONG deadline = GetTickCount64() + 2000;
++   for (unsigned spin = 0; (int32_t)(*share->status - share->serial) < 0; ++spin) {
++      if (spin < 2000) {
++         YieldProcessor();
++      } else if (GetTickCount64() > deadline) {
++         DebugPrintf("share: copy of allocation %x did not finish\n", (unsigned)share->allocation);
++         share->serial = *share->status;
++         return false;
++      } else {
++         Sleep(spin < 2050 ? 0 : 1);
++      }
++   }
++   MemoryBarrier();
++   return true;
++}
++
++static HRESULT
++Pi5ShareCopy(Device *pDevice, Pi5Share *share, bool from_allocation)
++{
++   D3DDDICB_CREATECONTEXT *context = &pDevice->pi5_context;
++   if (!context->hContext || !context->pCommandBuffer || !context->pAllocationList ||
++       context->CommandBufferSize < sizeof(Pi5MesaCopyCommand) || !context->AllocationListSize)
++      return E_FAIL;
++
++   Pi5MesaCopyCommand command = {};
++   command.Magic = PI5_UMD_MAGIC;
++   command.Version = PI5_UMD_ABI;
++   command.Bytes = sizeof command;
++   command.Operation = PI5_MESA_COPY;
++   command.FromAllocation = from_allocation;
++   command.Address = pi5_resource_address(share->staging, &command.Pitch);
++   command.Width = share->info.Width;
++   command.Height = share->info.Height;
++   command.StatusAddress = share->status_address;
++   command.Serial = share->serial + 1;
++   memcpy(context->pCommandBuffer, &command, sizeof command);
++   memset(&context->pAllocationList[0], 0, sizeof context->pAllocationList[0]);
++   context->pAllocationList[0].hAllocation = share->allocation;
++   /* Also set for reads: the kernel driver expects the one allocation to be
++    * the target, and it keeps the copy in order with other programs' work. */
++   context->pAllocationList[0].WriteOperation = 1;
++
++   D3DDDICB_RENDER render = {};
++   render.hContext = context->hContext;
++   render.CommandLength = sizeof command;
++   render.NumAllocations = 1;
++   MemoryBarrier();
++   HRESULT hr = pDevice->device.KTCallbacks.pfnRenderCb(pDevice->device.hRTDevice, &render);
++   if (FAILED(hr)) {
++      DebugPrintf("share: copy %s failed 0x%08x\n", from_allocation ? "in" : "out", (unsigned)hr);
++      return hr;
++   }
++   share->serial++;
++   context->pCommandBuffer = render.pNewCommandBuffer;
++   context->CommandBufferSize = render.NewCommandBufferSize;
++   context->pAllocationList = render.pNewAllocationList;
++   context->AllocationListSize = render.NewAllocationListSize;
++   context->pPatchLocationList = render.pNewPatchLocationList;
++   context->PatchLocationListSize = render.NewPatchLocationListSize;
++   return S_OK;
++}
++
++static void
++Pi5ShareBlit(Device *pDevice, struct pipe_resource *dst, struct pipe_resource *src)
++{
++   struct pipe_context *pipe = pDevice->pipe;
++   struct pipe_box box = {};
++   box.width = src->width0;
++   box.height = src->height0;
++   box.depth = 1;
++   pipe->resource_copy_region(pipe, dst, 0, 0, 0, 0, src, 0, &box);
++   pipe->flush(pipe, NULL, 0);
++}
++
++static HRESULT
++Pi5SharePublish(Device *pDevice, Pi5Share *share)
++{
++   const uint64_t writes = pi5_resource_writes(share->texture);
++   if (writes == share->published)
++      return S_OK;
++   /* The previous copy may still be reading the staging picture. */
++   Pi5ShareWait(share);
++   Pi5ShareBlit(pDevice, share->staging, share->texture);
++   HRESULT hr = Pi5ShareCopy(pDevice, share, false);
++   if (SUCCEEDED(hr))
++      share->published = writes;
++   return hr;
++}
++
++void
++Pi5SharePublishAll(Device *pDevice)
++{
++   list_for_each_entry_safe(Pi5Share, share, &pDevice->pi5_shares, list)
++      Pi5SharePublish(pDevice, share);
++   pDevice->pi5_epoch++;
++}
++
++void
++Pi5ShareAcquire(Device *pDevice, struct pipe_resource *texture)
++{
++   if (!texture)
++      return;
++   list_for_each_entry_safe(Pi5Share, share, &pDevice->pi5_shares, list) {
++      if (share->texture != texture)
++         continue;
++      if (!share->foreign || share->epoch == pDevice->pi5_epoch)
++         return;
++      share->epoch = pDevice->pi5_epoch;
++      /* Anything drawn here first belongs in the shared picture too. */
++      pDevice->pipe->flush(pDevice->pipe, NULL, 0);
++      Pi5SharePublish(pDevice, share);
++      Pi5ShareWait(share);
++      if (SUCCEEDED(Pi5ShareCopy(pDevice, share, true)) && Pi5ShareWait(share)) {
++         Pi5ShareBlit(pDevice, share->texture, share->staging);
++         share->published = pi5_resource_writes(share->texture);
++      }
++      return;
++   }
++}
++
++void
++Pi5ShareDestroy(Device *pDevice, Resource *pResource)
++{
++   Pi5Share *share = pResource->pi5_share;
++   if (!share)
++      return;
++   pResource->pi5_share = NULL;
++   Pi5ShareWait(share);
++   list_del(&share->list);
++
++   D3DDDICB_DEALLOCATE deallocate = {};
++   if (share->kernel_resource || (share->info.MiscFlags & PI5_MISC_SHARED)) {
++      deallocate.hResource = pResource->pi5_runtime;
++   } else {
++      deallocate.NumAllocations = 1;
++      deallocate.HandleList = &share->allocation;
++   }
++   HRESULT hr = pDevice->device.KTCallbacks.pfnDeallocateCb(pDevice->device.hRTDevice, &deallocate);
++   if (FAILED(hr))
++      DebugPrintf("share: release failed 0x%08x\n", (unsigned)hr);
++   Pi5ShareFree(share);
++}
++
++HRESULT
++Pi5SharePresent(Device *pDevice, Resource *pSource, Resource *pDestination, void *pDXGIContext)
++{
++   DXGI_DDI_BASE_CALLBACKS *callbacks = pDevice->device.pDXGIBaseCallbacks;
++   if (!pSource || !pSource->pi5_share || !callbacks || !callbacks->pfnPresentCb ||
++       (pDestination && !pDestination->pi5_share))
++      return E_INVALIDARG;
++   pDevice->pipe->flush(pDevice->pipe, NULL, 0);
++   Pi5SharePublishAll(pDevice);
++
++   DXGIDDICB_PRESENT present = {};
++   present.hSrcAllocation = pSource->pi5_share->allocation;
++   present.hDstAllocation = pDestination ? pDestination->pi5_share->allocation : 0;
++   present.pDXGIContext = pDXGIContext;
++   present.hContext = pDevice->pi5_context.hContext;
++   HRESULT hr = callbacks->pfnPresentCb(pDevice->device.hRTDevice, &present);
++   if (FAILED(hr))
++      DebugPrintf("share: present failed 0x%08x\n", (unsigned)hr);
++   if (pDestination)
++      pDestination->pi5_share->foreign = true;
++   return hr;
++}
++
++#endif
+diff --git a/src/gallium/frontends/d3d10umd/Pi5Share.h b/src/gallium/frontends/d3d10umd/Pi5Share.h
+new file mode 100644
+index 0000000..5f0e716
+--- /dev/null
++++ b/src/gallium/frontends/d3d10umd/Pi5Share.h
+@@ -0,0 +1,50 @@
++/* Shares pictures between Mesa's V3D driver and Windows.
++ *
++ * Mesa draws into its own memory. A picture that Windows or another program
++ * may see also has a Windows allocation, laid out like the normal Pi 5 driver's
++ * so that either driver can open it. Finished drawing is copied there by the
++ * kernel driver, in order with every other use of the allocation. */
++#pragma once
++/* State.h has no include guard: include it first. */
++
++#ifdef PI5_V3D
++
++
++/* Same layout as native/abi.h in the kernel driver. */
++struct Pi5AllocationInfo {
++   uint32_t Version, Bytes, Width, Height, Pitch, Format, BindFlags, Dimension;
++   uint32_t MiscFlags, Levels, PrivateFlags, Reserved;
++   uint32_t RefreshNumerator, RefreshDenominator;
++};
++
++struct Pi5Share {
++   struct list_head list;
++   struct pipe_resource *texture;  /* the Direct3D resource's own; no reference */
++   struct pipe_resource *staging;  /* linear picture the kernel driver copies */
++   D3DKMT_HANDLE allocation;
++   D3DKMT_HANDLE kernel_resource;
++   struct Pi5AllocationInfo info;
++   bool foreign;                   /* others may write it */
++   uint64_t published;             /* write count at the last copy out */
++   unsigned epoch;                 /* flush count at the last copy in */
++   int slot;
++   volatile uint32_t *status;
++   uint32_t status_address, serial;
++};
++
++bool Pi5ShareNeeded(const D3D10DDIARG_CREATERESOURCE *pCreateResource);
++HRESULT Pi5ShareCreate(Device *pDevice, Resource *pResource,
++                       const D3D10DDIARG_CREATERESOURCE *pCreateResource,
++                       HANDLE hRTResource);
++HRESULT Pi5ShareOpen(Device *pDevice, Resource *pResource,
++                     const D3D10DDIARG_OPENRESOURCE *pOpenResource,
++                     HANDLE hRTResource);
++void Pi5ShareDestroy(Device *pDevice, Resource *pResource);
++/* Copies out every shared picture that changed. Call after a flush. */
++void Pi5SharePublishAll(Device *pDevice);
++/* Brings in what others drew, before the picture is read. */
++void Pi5ShareAcquire(Device *pDevice, struct pipe_resource *texture);
++HRESULT Pi5SharePresent(Device *pDevice, Resource *pSource,
++                        Resource *pDestination, void *pDXGIContext);
++
++#endif
+diff --git a/src/gallium/frontends/d3d10umd/Resource.cpp b/src/gallium/frontends/d3d10umd/Resource.cpp
+index 7b06c02..a938882 100644
+--- a/src/gallium/frontends/d3d10umd/Resource.cpp
++++ b/src/gallium/frontends/d3d10umd/Resource.cpp
+@@ -54,6 +54,7 @@
+ #endif
+ #include <stdlib.h>
+ #include <string.h>
++#include "Pi5Share.h"
+ 
+ 
+ #define CONSTANT_PUBLICATION_NONTEMPORAL_MIN_SIZE (4u * 1024u)
+@@ -1007,6 +1008,14 @@ CreateResource(D3D10DDI_HDEVICE hDevice,                                // IN
+       templat.flags |= YTTRIUM_GDI_RESOURCE_FLAG_OPTIMAL_SHARED;
+    }
+ 
++#ifdef PI5_V3D
++   /* Sharing goes through a separate Windows allocation. */
++   /* The GPU only has 4x. A program that asks for 2x gets the better picture. */
++   if (templat.nr_samples == 2)
++      templat.nr_samples = templat.nr_storage_samples = 4;
++   templat.bind &= ~(PIPE_BIND_SHARED | PIPE_BIND_DISPLAY_TARGET | PIPE_BIND_SCANOUT);
++#endif
++
+    if (templat.target != PIPE_BUFFER) {
+       if (!is_resource_format_supported(screen, &templat) &&
+           !try_resource_format_fallback(screen, &templat)) {
+@@ -1023,6 +1032,16 @@ CreateResource(D3D10DDI_HDEVICE hDevice,                                // IN
+       SetError(hDevice, E_OUTOFMEMORY);
+       goto unlock;
+    }
++#ifdef PI5_V3D
++   if (Pi5ShareNeeded(pCreateResource)) {
++      HRESULT share_hr = Pi5ShareCreate(device, pResource, pCreateResource, hRTResource.handle);
++      if (FAILED(share_hr)) {
++         pipe_resource_reference(&pResource->resource, NULL);
++         SetError(hDevice, share_hr);
++         goto unlock;
++      }
++   }
++#endif
+    ResourceEvent(RESOURCE_EVENT_CREATE,
+                  (uint64_t)(uintptr_t)hResource.pDrvPrivate,
+                  (const void *)(uintptr_t)hRTResource.handle,
+@@ -1207,6 +1226,22 @@ OpenResource(D3D10DDI_HDEVICE hDevice,                            // IN
+    LOG_ENTRYPOINT();
+    
+    Device *pDevice = CastDevice(hDevice);
++#ifdef PI5_V3D
++   {
++      Resource *pOpened = CastResource(hResource);
++      memset(pOpened, 0, sizeof *pOpened);
++      HRESULT share_hr = Pi5ShareOpen(pDevice, pOpened, pOpenResource, hRTResource.handle);
++      if (FAILED(share_hr)) {
++         SetError(hDevice, share_hr);
++         return;
++      }
++      pOpened->MipLevels = 1;
++      pOpened->NumSubResources = 1;
++      pOpened->transfers = (struct pipe_transfer **)calloc(1, sizeof *pOpened->transfers);
++      RegisterResource(pDevice, pOpened, "open", hResource, hRTResource);
++      return;
++   }
++#endif
+    if (!pDevice->screen->resource_from_handle) {
+       SetError(hDevice, E_OUTOFMEMORY);
+       return;
+@@ -1321,6 +1356,10 @@ DestroyResource(D3D10DDI_HDEVICE hDevice,       // IN
+       }
+    }
+ 
++#ifdef PI5_V3D
++   if (pResource)
++      Pi5ShareDestroy(device, pResource);
++#endif
+    ReleaseResourceContents(pipe, pResource);
+    ResourceEvent(RESOURCE_EVENT_DESTROY_END,
+                  (uint64_t)(uintptr_t)hResource.pDrvPrivate,
+@@ -1600,6 +1639,10 @@ ResourceCopy(D3D10DDI_HDEVICE hDevice,          // IN
+    struct pipe_context *pipe = pDevice->pipe;
+    Resource *pDstResource = CastResource(hDstResource);
+    Resource *pSrcResource = CastResource(hSrcResource);
++#ifdef PI5_V3D
++   if (pSrcResource)
++      Pi5ShareAcquire(CastDevice(hDevice), pSrcResource->resource);
++#endif
+ 
+    if (!RestoreConstantBufferOriginal(
+           pDevice, pSrcResource, "resource copy reads original storage") ||
+@@ -1718,6 +1761,10 @@ ResourceCopyRegion(D3D10DDI_HDEVICE hDevice,                // IN
+    struct pipe_context *pipe = pDevice->pipe;
+    Resource *pDstResource = CastResource(hDstResource);
+    Resource *pSrcResource = CastResource(hSrcResource);
++#ifdef PI5_V3D
++   if (pSrcResource)
++      Pi5ShareAcquire(CastDevice(hDevice), pSrcResource->resource);
++#endif
+ 
+    if (!RestoreConstantBufferOriginal(
+           pDevice, pSrcResource,
+diff --git a/src/gallium/frontends/d3d10umd/Shader.cpp b/src/gallium/frontends/d3d10umd/Shader.cpp
+index ed63af4..c08e6cc 100644
+--- a/src/gallium/frontends/d3d10umd/Shader.cpp
++++ b/src/gallium/frontends/d3d10umd/Shader.cpp
+@@ -62,6 +62,7 @@ OrderedContextWorkerEnabled()
+ }
+ 
+ #include <string.h>
++#include "Pi5Share.h"
+ 
+ 
+ enum ComputeEmulation {
+@@ -1475,6 +1476,13 @@ SetShaderResources(mesa_shader_stage shader_type,                  // IN
+    D3D10DDI_HSHADERRESOURCEVIEW *shader_resource_views =
+       pDevice->shader_resource_views[shader_type];
+    struct pipe_sampler_view **sampler_views = pDevice->sampler_views[shader_type];
++#ifdef PI5_V3D
++   for (UINT i = 0; i < NumViews; i++) {
++      struct pipe_sampler_view *view = GetPipeShaderResourceView(phShaderResourceViews[i]);
++      if (view)
++         Pi5ShareAcquire(pDevice, view->texture);
++   }
++#endif
+    for (UINT i = 0; i < NumViews; i++) {
+       struct pipe_sampler_view *sampler_view =
+             GetPipeShaderResourceView(phShaderResourceViews[i]);
 diff --git a/src/gallium/frontends/d3d10umd/State.h b/src/gallium/frontends/d3d10umd/State.h
-index f64ce99..a44ddf0 100644
+index f64ce99..7484b96 100644
 --- a/src/gallium/frontends/d3d10umd/State.h
 +++ b/src/gallium/frontends/d3d10umd/State.h
-@@ -112,6 +112,9 @@ struct UnorderedAccessView;
+@@ -112,6 +112,11 @@ struct UnorderedAccessView;
  
  struct Device
  {
 +#ifdef PI5_V3D
-+   HANDLE pi5_context;
++   D3DDDICB_CREATECONTEXT pi5_context;
++   struct list_head pi5_shares;
++   unsigned pi5_epoch;
 +#endif
     struct pipe_screen *screen;
     struct pipe_context *pipe;
  
-@@ -238,6 +241,7 @@ SetErrorAt(D3D10DDI_HDEVICE hDevice, HRESULT hr,
+@@ -238,6 +243,7 @@ SetErrorAt(D3D10DDI_HDEVICE hDevice, HRESULT hr,
            hr == D3DDDIERR_DEVICEREMOVED) {
           gdikmt_device_record_runtime_reset(&pDevice->device.base);
        }
@@ -553,6 +1331,17 @@ index f64ce99..a44ddf0 100644
        pDevice->UMCallbacks.pfnSetErrorCb(pDevice->hRTCoreLayer, hr);
     }
  }
+@@ -271,6 +277,10 @@ struct Resource
+    uint32_t constant_buffer_bindings[MESA_SHADER_STAGES];
+    struct pipe_transfer **transfers;
+    struct pipe_stream_output_target *so_target;
++#ifdef PI5_V3D
++   struct Pi5Share *pi5_share;
++   HANDLE pi5_runtime;
++#endif
+ };
+ 
+ 
 diff --git a/src/gallium/frontends/d3d10umd/YttriumStubs.cpp b/src/gallium/frontends/d3d10umd/YttriumStubs.cpp
 index ae646cf..08e3bf2 100644
 --- a/src/gallium/frontends/d3d10umd/YttriumStubs.cpp
@@ -614,7 +1403,7 @@ index d939664..821df2e 100644
     D3DDDICB_QUERYADAPTERINFO query = {};
     query.pPrivateDriverData = &info;
 diff --git a/src/gallium/frontends/d3d10umd/meson.build b/src/gallium/frontends/d3d10umd/meson.build
-index 0462ce1..0b7a047 100644
+index 0462ce1..25c7006 100644
 --- a/src/gallium/frontends/d3d10umd/meson.build
 +++ b/src/gallium/frontends/d3d10umd/meson.build
 @@ -2,13 +2,6 @@ inc_d3d10umd = include_directories('.')
@@ -631,7 +1420,16 @@ index 0462ce1..0b7a047 100644
    'Debug.cpp',
    'Device.cpp',
    'Draw.cpp',
-@@ -31,10 +24,19 @@ if cc.get_argument_syntax() == 'gcc'
+@@ -24,17 +17,27 @@ d3d10umd_files = files(
+   'ShaderParse.c',
+   'ShaderTGSI.c',
+   'D3DKMT.cpp',
+-  'gdikmt_d3dddi.cpp'
++  'gdikmt_d3dddi.cpp',
++  'Pi5Share.cpp'
+ )
+ 
+ if cc.get_argument_syntax() == 'gcc'
    _c_args_d3d10umd += '-Wno-unknown-pragmas'
  endif
  

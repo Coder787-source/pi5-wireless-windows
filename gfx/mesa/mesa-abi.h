@@ -3,7 +3,7 @@
 #include <stdint.h>
 #define PI5_MESA_MAGIC 0x414d3550u
 #define PI5_MESA_VERSION 1u
-#define PI5_MESA_BUFFERS 64u
+#define PI5_MESA_BUFFERS 192u
 #define PI5_MESA_BUFFER_MAX (64u*1024u*1024u)
 enum Pi5MesaOp {Pi5MesaQuery=1,Pi5MesaAlloc=2,Pi5MesaFree=3,Pi5MesaSubmit=4};
 typedef struct Pi5MesaEscape Pi5MesaEscape;

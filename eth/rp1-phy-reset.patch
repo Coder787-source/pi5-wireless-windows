@@ -1,0 +1,174 @@
+diff --git a/rp1-ethernet/miniport.c b/rp1-ethernet/miniport.c
+index 4109414..815321a 100644
+--- a/rp1-ethernet/miniport.c
++++ b/rp1-ethernet/miniport.c
+@@ -1040,6 +1040,144 @@ counter:    result = &value64; size = length == sizeof(ULONG) ? sizeof(ULONG) :
+     return status;
+ }
+ 
++/* The board holds the PHY in reset through RP1 GPIO 32 (ETH_RST_N, active low)
++   and the firmware leaves it there, so MDIO reads return all ones. Linux
++   pulses this line from the devicetree "phy-reset-gpios". Do the same through
++   RP1's own pad, IO and RIO registers (offsets inside the RP1 peripheral BAR)
++   using single-bit atomic aliases, so no other pin is touched. */
++#define RP1_ETH_RST_PIN     32u
++#define RP1_IO_BANK1        0xD4000u
++#define RP1_RIO_BANK1       0xE4000u
++#define RP1_PADS_BANK1      0xF4000u
++#define RP1_RIO_OUT         0x0000u
++#define RP1_RIO_OE          0x0004u
++#define RP1_RIO_SET         0x2000u
++#define RP1_RIO_CLR         0x3000u
++
++static BOOLEAN ResetPhy(ADAPTER *a)
++{
++    PHYSICAL_ADDRESS base, where;
++    volatile ULONG *io, *rio, *pads;
++    ULONG pin = RP1_ETH_RST_PIN - 28u, bit, ctrl, pad, i;
++    uint16_t id = 0xffff;
++    if ((a->mmioAddress.QuadPart & 0xFFFFFull) != 0x100000ull) return FALSE;
++    base.QuadPart = a->mmioAddress.QuadPart - 0x100000ll;
++    where.QuadPart = base.QuadPart + RP1_IO_BANK1;
++    io = MmMapIoSpaceEx(where, 0x1000, PAGE_READWRITE | PAGE_NOCACHE);
++    where.QuadPart = base.QuadPart + RP1_RIO_BANK1;
++    rio = MmMapIoSpaceEx(where, 0x4000, PAGE_READWRITE | PAGE_NOCACHE);
++    where.QuadPart = base.QuadPart + RP1_PADS_BANK1;
++    pads = MmMapIoSpaceEx(where, 0x1000, PAGE_READWRITE | PAGE_NOCACHE);
++    if (!io || !rio || !pads) {
++        if (io) MmUnmapIoSpace((PVOID)io, 0x1000);
++        if (rio) MmUnmapIoSpace((PVOID)rio, 0x4000);
++        if (pads) MmUnmapIoSpace((PVOID)pads, 0x1000);
++        return FALSE;
++    }
++    bit = 1u << pin;
++    pad = READ_REGISTER_ULONG((PULONG)&pads[1 + pin]);
++    ctrl = READ_REGISTER_ULONG((PULONG)&io[1 + pin * 2]);
++    Diagnostic(a, L"DiagRstPad", pad);
++    Diagnostic(a, L"DiagRstCtrl", ctrl);
++    Diagnostic(a, L"DiagRstOutOe", (READ_REGISTER_ULONG((PULONG)&rio[RP1_RIO_OUT / 4]) & bit ? 1u : 0u) |
++                                   (READ_REGISTER_ULONG((PULONG)&rio[RP1_RIO_OE / 4]) & bit ? 2u : 0u));
++    /* Pad: output not disabled (OD, bit 7). Function: SYS_RIO (5), normal OUTOVER/OEOVER. */
++    WRITE_REGISTER_ULONG((PULONG)&pads[1 + pin], pad & ~0x80u);
++    WRITE_REGISTER_ULONG((PULONG)&io[1 + pin * 2], (ctrl & ~(0x1Fu | (3u << 12) | (3u << 14))) | 5u);
++    WRITE_REGISTER_ULONG((PULONG)&rio[(RP1_RIO_SET + RP1_RIO_OUT) / 4], bit);   /* high */
++    WRITE_REGISTER_ULONG((PULONG)&rio[(RP1_RIO_SET + RP1_RIO_OE) / 4], bit);    /* drive */
++    (void)READ_REGISTER_ULONG((PULONG)&rio[RP1_RIO_OUT / 4]);
++    DelayUs(a, 2000);
++    WRITE_REGISTER_ULONG((PULONG)&rio[(RP1_RIO_CLR + RP1_RIO_OUT) / 4], bit);   /* assert reset */
++    (void)READ_REGISTER_ULONG((PULONG)&rio[RP1_RIO_OUT / 4]);
++    DelayUs(a, 20000);
++    WRITE_REGISTER_ULONG((PULONG)&rio[(RP1_RIO_SET + RP1_RIO_OUT) / 4], bit);   /* release */
++    (void)READ_REGISTER_ULONG((PULONG)&rio[RP1_RIO_OUT / 4]);
++    for (i = 0; i < 40; ++i) {
++        DelayUs(a, 10000);
++        if (gem_mdio_read(&a->io, 2, &id) && id != 0xffff && id != 0) break;
++    }
++    Diagnostic(a, L"DiagRstPollMs", (i + 1) * 10);
++    MmUnmapIoSpace((PVOID)io, 0x1000);
++    MmUnmapIoSpace((PVOID)rio, 0x4000);
++    MmUnmapIoSpace((PVOID)pads, 0x1000);
++    return id != 0xffff && id != 0;
++}
++
++/* Firmware-assigned board MAC through the VideoCore mailbox (tag 0x00010003). The
++   Pi5Mailbox driver only answers this from kernel mode. */
++#define IOCTL_PI5_MAILBOX_PROPERTY CTL_CODE(0x8271UL, 0x800, METHOD_BUFFERED, FILE_ANY_ACCESS)
++
++static NTSTATUS ReadBoardMac(UCHAR mac[6])
++{
++    UNICODE_STRING name;
++    OBJECT_ATTRIBUTES attributes;
++    IO_STATUS_BLOCK io;
++    HANDLE handle;
++    PFILE_OBJECT file;
++    PDEVICE_OBJECT device;
++    KEVENT done;
++    PIRP irp;
++    ULONG buffer[8] = { 0 };
++    ULONG bytes = sizeof(buffer);
++    NTSTATUS status;
++
++    buffer[0] = bytes;
++    buffer[2] = 0x00010003;
++    buffer[3] = 8;
++    RtlInitUnicodeString(&name, L"\\Device\\Pi5Mailbox");
++    InitializeObjectAttributes(&attributes, &name, OBJ_KERNEL_HANDLE | OBJ_CASE_INSENSITIVE, NULL, NULL);
++    status = ZwCreateFile(&handle, GENERIC_READ | GENERIC_WRITE | SYNCHRONIZE, &attributes, &io, NULL, 0,
++                          0, FILE_OPEN, FILE_SYNCHRONOUS_IO_NONALERT, NULL, 0);
++    if (!NT_SUCCESS(status)) return status;
++    status = ObReferenceObjectByHandle(handle, FILE_READ_DATA | FILE_WRITE_DATA, *IoFileObjectType,
++                                       KernelMode, (PVOID *)&file, NULL);
++    if (!NT_SUCCESS(status)) { ZwClose(handle); return status; }
++    device = IoGetRelatedDeviceObject(file);
++    KeInitializeEvent(&done, NotificationEvent, FALSE);
++    irp = IoBuildDeviceIoControlRequest(IOCTL_PI5_MAILBOX_PROPERTY, device, buffer, bytes,
++                                        buffer, bytes, FALSE, &done, &io);
++    if (irp == NULL) status = STATUS_INSUFFICIENT_RESOURCES;
++    else {
++        IoGetNextIrpStackLocation(irp)->FileObject = file;
++        status = IoCallDriver(device, irp);
++        if (status == STATUS_PENDING) {
++            (VOID)KeWaitForSingleObject(&done, Executive, KernelMode, FALSE, NULL);
++            status = io.Status;
++        }
++    }
++    ObDereferenceObject(file);
++    ZwClose(handle);
++    if (NT_SUCCESS(status) && buffer[1] != 0x80000000UL) status = STATUS_DEVICE_PROTOCOL_ERROR;
++    if (NT_SUCCESS(status)) RtlCopyMemory(mac, &buffer[5], 6);
++    return status;
++}
++
++/* Last resort: a fixed address the installer writes as "FallbackAddress" (12 hex digits). */
++static BOOLEAN ReadFallbackMac(ADAPTER *a, UCHAR mac[6])
++{
++    NDIS_STRING key = RTL_CONSTANT_STRING(L"FallbackAddress");
++    PNDIS_CONFIGURATION_PARAMETER parameter;
++    NDIS_STATUS status;
++    ULONG i, j;
++    NdisReadConfiguration(&status, &parameter, a->configuration, &key, NdisParameterString);
++    if (status != NDIS_STATUS_SUCCESS || parameter->ParameterData.StringData.Length != 24) return FALSE;
++    for (i = 0; i < 6; ++i) {
++        UCHAR value = 0;
++        for (j = 0; j < 2; ++j) {
++            WCHAR c = parameter->ParameterData.StringData.Buffer[i * 2 + j];
++            UCHAR d;
++            if (c >= L'0' && c <= L'9') d = (UCHAR)(c - L'0');
++            else if (c >= L'a' && c <= L'f') d = (UCHAR)(c - L'a' + 10);
++            else if (c >= L'A' && c <= L'F') d = (UCHAR)(c - L'A' + 10);
++            else return FALSE;
++            value = (UCHAR)((value << 4) | d);
++        }
++        mac[i] = value;
++    }
++    return TRUE;
++}
++
+ _Use_decl_annotations_
+ NDIS_STATUS Initialize(NDIS_HANDLE handle, NDIS_HANDLE driverContext,
+                        PNDIS_MINIPORT_INIT_PARAMETERS parameters)
+@@ -1123,6 +1261,7 @@ NDIS_STATUS Initialize(NDIS_HANDLE handle, NDIS_HANDLE driverContext,
+     WriteRegister(a, GEM_NCR, GEM_MPE | (1u << 5)); /* reset statistics */
+     WriteRegister(a, GEM_NCFGR, (ReadRegister(a, GEM_NCFGR) & ~(7u << 18)) | (5u << 18));
+     WriteRegister(a, GEM_NCR, GEM_MPE);
++    (void)ResetPhy(a);
+     if (!gem_mdio_read(&a->io, 2, &phyHigh) || !gem_mdio_read(&a->io, 3, &phyLow)) goto failed;
+     phy = ((ULONG)phyHigh << 16) | phyLow;
+     Diagnostic(a, L"DiagPhyId", phy);
+@@ -1131,6 +1270,16 @@ NDIS_STATUS Initialize(NDIS_HANDLE handle, NDIS_HANDLE driverContext,
+     low = ReadRegister(a, GEM_SA1B); high = ReadRegister(a, GEM_SA1T);
+     for (i = 0; i < 4; ++i) a->permanent[i] = (UCHAR)(low >> (i * 8));
+     a->permanent[4] = (UCHAR)high; a->permanent[5] = (UCHAR)(high >> 8);
++    if (!gem_valid_mac(a->permanent)) {
++        UCHAR board[6];
++        if (NT_SUCCESS(ReadBoardMac(board)) && gem_valid_mac(board)) {
++            RtlCopyMemory(a->permanent, board, 6);
++            Diagnostic(a, L"DiagMacSource", 2);
++        } else if (ReadFallbackMac(a, board) && gem_valid_mac(board)) {
++            RtlCopyMemory(a->permanent, board, 6);
++            Diagnostic(a, L"DiagMacSource", 3);
++        }
++    } else Diagnostic(a, L"DiagMacSource", 1);
+     RtlCopyMemory(a->address, a->permanent, 6);
+     NdisReadNetworkAddress(&status, &networkAddress, &addressLength, a->configuration);
+     if (status == NDIS_STATUS_SUCCESS && addressLength == 6 && gem_valid_mac(networkAddress))

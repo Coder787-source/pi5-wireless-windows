@@ -127,6 +127,30 @@ static int place(uint32_t pages, uint32_t *slab, uint32_t *page)
     *slab = (uint32_t)empty; *page = 0; return 0;
 }
 
+/* Serial numbers the kernel driver writes when it has copied a shared picture. */
+static Slab *status_page;
+static uint8_t status_used[1024];
+int pi5_status_alloc(volatile uint32_t **cpu, uint32_t *gpu)
+{
+    int found = -1;
+    EnterCriticalSection(&lock);
+    if (!status_page) status_page = slab_new(1);
+    for (int i = 0; status_page && i < 1024 && found < 0; ++i) if (!status_used[i]) found = i;
+    if (found >= 0) {
+        status_used[found] = 1;
+        *cpu = (volatile uint32_t *)status_page->user + found; **cpu = 0;
+        *gpu = status_page->gpu + (uint32_t)found * 4;
+    }
+    LeaveCriticalSection(&lock);
+    return found;
+}
+void pi5_status_free(int slot)
+{
+    EnterCriticalSection(&lock);
+    if (slot >= 0 && slot < 1024) status_used[slot] = 0;
+    LeaveCriticalSection(&lock);
+}
+
 static Bo *lookup(uint32_t handle)
 {
     return handle && handle < MAX_BOS && bos[handle].live ? &bos[handle] : NULL;
@@ -169,6 +193,14 @@ static int get_param(struct drm_v3d_get_param *a)
     case DRM_V3D_PARAM_V3D_CORE0_IDENT1: a->value = core_ident[1]; return 0;
     case DRM_V3D_PARAM_V3D_CORE0_IDENT2: a->value = core_ident[2]; return 0;
     case DRM_V3D_PARAM_GLOBAL_RESET_COUNTER: errno = EINVAL; return -1;
+#ifdef PI5_VULKAN
+    /* v3dv insists on these. Rendering jobs go through SUBMIT_CL; the others are not
+     * carried to the kernel driver yet and fail when used. */
+    case DRM_V3D_PARAM_SUPPORTS_TFU:
+    case DRM_V3D_PARAM_SUPPORTS_CSD:
+    case DRM_V3D_PARAM_SUPPORTS_CACHE_FLUSH:
+    case DRM_V3D_PARAM_SUPPORTS_MULTISYNC_EXT: a->value = 1; return 0;
+#endif
     default: a->value = 0; return 0;
     }
 }

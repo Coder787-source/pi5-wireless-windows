@@ -1,0 +1,45 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Package xmlns="http://schemas.microsoft.com/appx/manifest/foundation/windows10"
+         xmlns:uap="http://schemas.microsoft.com/appx/manifest/uap/windows10"
+         xmlns:uap4="http://schemas.microsoft.com/appx/manifest/uap/windows10/4"
+         xmlns:wincap="http://schemas.microsoft.com/appx/manifest/foundation/windows10/windowscapabilities"
+         xmlns:wincap3="http://schemas.microsoft.com/appx/manifest/foundation/windows10/windowscapabilities/3"
+         IgnorableNamespaces="uap uap4 wincap wincap3">
+  <Identity Name="Pi5.HEVCVideoExtension" Publisher="CN=Pi 5 HEVC test build" Version="1.0.0.0" ProcessorArchitecture="arm64" />
+  <Properties>
+    <DisplayName>Pi 5 HEVC hardware decoder</DisplayName>
+    <PublisherDisplayName>Pi 5 Windows project</PublisherDisplayName>
+    <Logo>Assets\StoreLogo.png</Logo>
+  </Properties>
+  <Dependencies>
+    <TargetDeviceFamily Name="Windows.Universal" MinVersion="10.0.17763.0" MaxVersionTested="10.0.26100.0" />
+  </Dependencies>
+  <Resources>
+    <Resource Language="EN-US" />
+  </Resources>
+  <Applications>
+    <Application Id="App">
+      <Extensions>
+        <uap4:Extension Category="windows.mediaCodec">
+          <uap4:MediaCodec DisplayName="Pi 5 HEVC hardware decoder" Description="H.265 decoding on the Raspberry Pi 5's video hardware" Category="videoDecoder" wincap3:ActivatableClassId="Pi5HevcDecMft" wincap3:Path="arm64\pi5hevcmft.dll" wincap3:ProcessorArchitecture="arm64">
+            <uap4:MediaEncodingProperties>
+              <uap4:InputTypes>
+                <!-- HEVC -->
+                <uap4:InputType SubType="43564548-0000-0010-8000-00AA00389B71" />
+                <!-- HEVC_ES -->
+                <uap4:InputType SubType="53564548-0000-0010-8000-00AA00389B71" />
+              </uap4:InputTypes>
+              <uap4:OutputTypes>
+                <!-- NV12 -->
+                <uap4:OutputType SubType="3231564e-0000-0010-8000-00aa00389b71" />
+                <!-- P010 -->
+                <uap4:OutputType SubType="30313050-0000-0010-8000-00aa00389b71" />
+              </uap4:OutputTypes>
+            </uap4:MediaEncodingProperties>
+          </uap4:MediaCodec>
+        </uap4:Extension>
+      </Extensions>
+      <uap:VisualElements AppListEntry="none" DisplayName="Pi 5 HEVC hardware decoder" Square150x150Logo="Assets\Logo150.png" Square44x44Logo="Assets\Logo44.png" Description="H.265 decoding on the Raspberry Pi 5's video hardware" BackgroundColor="#0078D7" />
+    </Application>
+  </Applications>
+</Package>

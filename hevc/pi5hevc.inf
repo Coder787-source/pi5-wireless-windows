@@ -1,0 +1,38 @@
+; SPDX-License-Identifier: GPL-2.0
+[Version]
+Signature="$WINDOWS NT$"
+Class=System
+ClassGuid={4d36e97d-e325-11ce-bfc1-08002be10318}
+Provider=%Provider%
+DriverVer=12/28/2026,0.0.6.0
+CatalogFile=pi5hevc.cat
+PnpLockdown=1
+[Manufacturer]
+%Provider%=Models,NTarm64.10.0...25319
+[Models.NTarm64.10.0...25319]
+%Device%=Install,ACPI\RPI1002
+[SourceDisksNames]
+1=%Device%,,,
+[SourceDisksFiles]
+pi5hevc.sys=1
+[DestinationDirs]
+DriverCopy=13
+[Install.NT]
+CopyFiles=DriverCopy
+[DriverCopy]
+pi5hevc.sys
+[Install.NT.Services]
+AddService=pi5hevc,2,Service
+[Service]
+DisplayName=%Device%
+ServiceType=1
+StartType=3
+ErrorControl=1
+ServiceBinary=%13%\pi5hevc.sys
+[Install.NT.Wdf]
+KmdfService=pi5hevc,WdfSection
+[WdfSection]
+KmdfLibraryVersion=1.33
+[Strings]
+Provider="Pi 5 video decoder for rpi5-uefi"
+Device="Pi 5 HEVC decoder (test driver)"

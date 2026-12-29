@@ -1,0 +1,35 @@
+diff --git a/cyw-bluetooth/device.c b/cyw-bluetooth/device.c
+index b542963..2858962 100644
+--- a/cyw-bluetooth/device.c
++++ b/cyw-bluetooth/device.c
+@@ -188,7 +188,9 @@ BOOLEAN DeviceInitialize(PFDO_EXTENSION c, WDFIOTARGET Target, WDFREQUEST Reques
+     ULONG size = 0, offset = 0, stage = 40;
+     SERIAL_BAUD_RATE baud = {115200};
+     SERIAL_LINE_CONTROL line = {STOP_BIT_1, NO_PARITY, 8};
+-    SERIAL_HANDFLOW flow = {SERIAL_CTS_HANDSHAKE, SERIAL_RTS_HANDSHAKE, 0, 0};
++    // The module's CTS line never asserts on this board, so CTS gating would hold
++    // every command in the UART FIFO. Keep RTS handshaking, ignore CTS.
++    SERIAL_HANDFLOW flow = {0, SERIAL_RTS_HANDSHAKE, 0, 0};
+     SERIAL_TIMEOUTS timeouts = {0};
+     ULONG purge = SERIAL_PURGE_RXCLEAR | SERIAL_PURGE_TXCLEAR;
+     NTSTATUS status;
+@@ -203,7 +205,18 @@ BOOLEAN DeviceInitialize(PFDO_EXTENSION c, WDFIOTARGET Target, WDFREQUEST Reques
+     status = BtIoctl(Target, IOCTL_SERIAL_SET_TIMEOUTS, &timeouts, sizeof(timeouts)); if (!NT_SUCCESS(status)) goto Done;
+     status = BtIoctl(Target, IOCTL_SERIAL_PURGE, &purge, sizeof(purge)); if (!NT_SUCCESS(status)) goto Done;
+     stage = 50; BtCheckpoint(c, stage, STATUS_PENDING);
+-    status = BtCommand(Target, reset, sizeof(reset), event, &size); if (!NT_SUCCESS(status)) goto Done;
++    {
++        // A stray byte (0xff) can arrive when the modem lines change after power-up.
++        // Let the line settle, flush, and retry the reset a few times.
++        ULONG attempt;
++        for (attempt = 0; attempt < 4; ++attempt) {
++            (void)BtIoctl(Target, IOCTL_SERIAL_PURGE, &purge, sizeof(purge));
++            BtDelay(50);
++            status = BtCommand(Target, reset, sizeof(reset), event, &size);
++            if (NT_SUCCESS(status)) break;
++        }
++        if (!NT_SUCCESS(status)) goto Done;
++    }
+     // The BCM ROM acknowledges reset before it can accept the next command.
+     // Match btbcm_reset()'s post-completion settling interval.
+     BtDelay(100);

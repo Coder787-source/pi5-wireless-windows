@@ -1,0 +1,7 @@
+LIBRARY pi5hevcmft
+EXPORTS
+    DllGetClassObject PRIVATE
+    DllGetActivationFactory PRIVATE
+    DllCanUnloadNow PRIVATE
+    DllRegisterServer PRIVATE
+    DllUnregisterServer PRIVATE

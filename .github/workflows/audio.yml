@@ -1,0 +1,47 @@
+# Builds the Pi 5 HDMI audio driver. The signing key exists only on the runner.
+name: Build Pi 5 HDMI audio driver
+on:
+  workflow_dispatch:
+  push:
+    branches: [wifi-fix]
+    paths: ["audio/**", ".github/workflows/audio.yml"]
+permissions:
+  contents: read
+jobs:
+  audio:
+    runs-on: windows-2022
+    defaults:
+      run:
+        shell: powershell
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build and test-sign
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $v = '10.0.26100.0'; $k = "${env:ProgramFiles(x86)}\Windows Kits\10"
+          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.ARM64 -property installationPath
+          $inc = ('km\crt', 'km', 'shared', 'um' | ForEach-Object { '/I"' + "$k\Include\$v\$_" + '"' }) -join ' '
+          $cl = 'cl /nologo /TP /W3 /kernel /Zi /O2 /GS /guard:cf- /D_ARM64_ /DARM64 /DWINNT=1 /D_ARM64_WINAPI_PARTITION_DESKTOP_SDK_AVAILABLE=1 /DNTDDI_VERSION=0x0A000008 /D_WIN32_WINNT=0x0A00 ' + $inc + ' /c pi5hdmiaudio.cpp'
+          $ln = 'link /nologo /DRIVER /SUBSYSTEM:NATIVE,10.00 /ENTRY:GsDriverEntry /MACHINE:ARM64 /INCREMENTAL:NO /OUT:pi5hdmiaudio.sys pi5hdmiaudio.obj /LIBPATH:"' + "$k\Lib\$v\km\arm64" + '" portcls.lib ks.lib ksguid.lib ntoskrnl.lib hal.lib ntstrsafe.lib BufferOverflowFastFailK.lib libcntpr.lib'
+          Set-Location audio
+          cmd /d /s /c "call `"$vs\VC\Auxiliary\Build\vcvarsall.bat`" amd64_arm64 $v >nul && $cl && $ln"
+          if ($LASTEXITCODE) { throw 'build failed' }
+          New-Item -ItemType Directory ..\out | Out-Null
+          Copy-Item pi5hdmiaudio.sys, pi5hdmiaudio.inf, Install-Sound.cmd, Install-Sound.ps1, NOTICE.txt ..\out
+          Set-Location ..\out
+          foreach ($f in 'Install-Sound.cmd') { (Get-Content $f) | Set-Content $f -Encoding ascii }
+          $cert = New-SelfSignedCertificate -Type CodeSigningCert -Subject 'CN=Pi 5 audio test build' -CertStoreLocation Cert:\CurrentUser\My -HashAlgorithm SHA256 -NotAfter (Get-Date).AddYears(5)
+          $sign = "$k\bin\$v\x64\signtool.exe"
+          & $sign sign /fd SHA256 /s My /sha1 $cert.Thumbprint pi5hdmiaudio.sys
+          if ($LASTEXITCODE) { throw 'sign failed' }
+          & "$k\bin\$v\x86\inf2cat.exe" /driver:. /os:10_NI_ARM64 /uselocaltime
+          if ($LASTEXITCODE) { throw 'catalog failed' }
+          & $sign sign /fd SHA256 /s My /sha1 $cert.Thumbprint pi5hdmiaudio.cat
+          if ($LASTEXITCODE) { throw 'catalog sign failed' }
+          Export-Certificate -Cert $cert -FilePath .\pi5-audio-test.cer | Out-Null
+          Remove-Item "Cert:\CurrentUser\My\$($cert.Thumbprint)" -DeleteKey
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pi5-hdmi-audio
+          if-no-files-found: error
+          path: out

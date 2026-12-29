@@ -1,0 +1,44 @@
+; SPDX-License-Identifier: BSD-2-Clause-Patent
+; The Pi 5 fan (RPI0008\1) has the same hardware ID as the header PWM (RPI0008\0).
+; Do NOT install this with "pnputil /install" or from Device Manager's driver search:
+; that would replace the fan driver. Use Install-Pwm.ps1, which installs it on
+; RPI0008\0 only.
+[Version]
+Signature="$WINDOWS NT$"
+Class=System
+ClassGuid={4d36e97d-e325-11ce-bfc1-08002be10318}
+Provider=%Provider%
+DriverVer=12/29/2026,0.1.0.0
+CatalogFile=pi5pwm.cat
+PnpLockdown=1
+[Manufacturer]
+%Provider%=Models,NTarm64.10.0
+[Models.NTarm64.10.0]
+%Pwm%=Install,ACPI\RPI0008
+[SourceDisksNames]
+1=%Disk%,,,
+[SourceDisksFiles]
+Pi5Pwm.sys=1
+[DestinationDirs]
+DriverCopy=13
+[Install.NT]
+CopyFiles=DriverCopy
+[DriverCopy]
+Pi5Pwm.sys
+[Install.NT.Services]
+AddService=Pi5Pwm,2,Service
+[Service]
+DisplayName=%ServiceName%
+ServiceType=1
+StartType=3
+ErrorControl=1
+ServiceBinary=%13%\Pi5Pwm.sys
+[Install.NT.Wdf]
+KmdfService=Pi5Pwm,WdfSection
+[WdfSection]
+KmdfLibraryVersion=1.33
+[Strings]
+Provider="RPi5 UEFI project"
+Pwm="RP1 PWM0 header outputs (experimental)"
+ServiceName="Pi 5 RP1 PWM0"
+Disk="Pi 5 RP1 PWM0 test driver"

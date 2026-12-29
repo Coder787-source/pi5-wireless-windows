@@ -1,0 +1,124 @@
+# RasPutWin's Pi 5 graphics driver (github.com/jay0lee/rasputwin), adapted to install on a
+# Windows that already runs from damian5466's rpi5-uefi. Signing keys exist only on the runner.
+name: Build RasPutWin graphics for rpi5-uefi
+on:
+  workflow_dispatch:
+  push:
+    branches: [main, wifi-fix]
+    paths: ["gfx/rasputwin/**", ".github/workflows/vc7.yml"]
+permissions:
+  contents: read
+env:
+  RASPUTWIN_COMMIT: ceca6341fb7cbaf24397eb87dc2bae93a140f628bd679c3419240d0b4fcaeb44
+  DRIVERS_COMMIT: bbafe94
+jobs:
+  mailbox:
+    runs-on: windows-2022
+    defaults: { run: { shell: powershell } }
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build the mailbox driver
+        run: |
+          git clone -q -c core.autocrlf=false https://github.com/damian5466/rpi5-windows-drivers.git upstream
+          if ($LASTEXITCODE) { throw 'clone failed' }
+          git -C upstream checkout -q $env:DRIVERS_COMMIT
+          if ($LASTEXITCODE) { throw 'checkout failed' }
+          git -C upstream apply --verbose --ignore-whitespace "$env:GITHUB_WORKSPACE\gfx\rasputwin\pi5-mailbox-property.patch"
+          if ($LASTEXITCODE) { throw 'patch failed' }
+          $cert = New-SelfSignedCertificate -Type CodeSigningCert -Subject 'CN=Pi 5 mailbox test build' `
+            -CertStoreLocation Cert:\CurrentUser\My -HashAlgorithm SHA256 -NotAfter (Get-Date).AddYears(5)
+          .\upstream\build.ps1 -Driver pi5-mailbox -Output "$env:GITHUB_WORKSPACE\out" -CertificateThumbprint $cert.Thumbprint
+          Export-Certificate -Cert $cert -FilePath .\out\pi5-mailbox-test.cer | Out-Null
+          Remove-Item "Cert:\CurrentUser\My\$($cert.Thumbprint)" -DeleteKey
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pi5-mailbox
+          if-no-files-found: error
+          path: |
+            out
+            !out/.work
+  graphics:
+    runs-on: windows-11-arm
+    timeout-minutes: 45
+    defaults: { run: { shell: pwsh } }
+    env:
+      RASPUTWIN_DEPS: C:\RasPutWin_deps
+    steps:
+      - uses: actions/checkout@v4
+      - name: Fetch and adapt RasPutWin
+        run: |
+          git clone -q -c core.autocrlf=false https://github.com/jay0lee/rasputwin.git rw
+          if ($LASTEXITCODE) { throw 'clone failed' }
+          git -C rw checkout -q $env:RASPUTWIN_COMMIT
+          if ($LASTEXITCODE) { throw 'checkout failed' }
+          python gfx\rasputwin\adapt.py rw
+          if ($LASTEXITCODE) { throw 'adapting failed' }
+          python -m pip install -q --disable-pip-version-check mako pyyaml
+      - uses: actions/cache@v4
+        with:
+          path: |
+            C:\RasPutWin_deps\out_arm64
+            C:\RasPutWin_deps\dxbc-spirv
+            C:\RasPutWin_deps\mesa-26.3.2
+            C:\RasPutWin_deps\build_mesa_arm64\gen
+            C:\RasPutWin_deps\build_mesa_arm64\win_compat
+          key: vc7-deps-${{ env.RASPUTWIN_COMMIT }}
+      - name: Helper drivers
+        run: |
+          . .\rw\tools\windows\Resolve-BuildToolchain.ps1
+          $t = Resolve-RasPutWinToolchain -RequireWdk -RequireSpectre
+          New-Item res, out\pi5vc7gpu -ItemType Directory -Force | Out-Null
+          foreach ($n in 'pi5vc7guard', 'pi5vc7gpu') {
+            & $t.ClExe /nologo /c /W4 /WX /wd4201 /wd4214 /wd4324 /Qspectre /O2 /Oi /Gy /GF /Gs4096 /kernel /Zl `
+              /D_ARM64_ /DARM64 /D_WIN64 /D_UNICODE /DUNICODE /DKMDF_VERSION_MAJOR=1 /DKMDF_VERSION_MINOR=33 /DNTDDI_VERSION=0x0A000010 `
+              /external:anglebrackets /external:W0 "/external:I$($t.MsvcRoot)\include" "/external:I$($t.KitInc)\km" `
+              "/external:I$($t.KitInc)\shared" "/external:I$($t.KitInc)\ucrt" "/external:I$($t.KitInc)\km\crt" "/external:I$($t.WdfInc)" `
+              "/Fores\$n.obj" "gfx\rasputwin\$n.c"
+            if ($LASTEXITCODE) { throw "$n did not compile" }
+            & $t.LinkExe /NOLOGO /DRIVER /NODEFAULTLIB /SUBSYSTEM:NATIVE,10.00 /MACHINE:ARM64 /ENTRY:FxDriverEntry `
+              "/LIBPATH:$($t.KitLib)\km\arm64" "/LIBPATH:$($t.WdfLib)" "/LIBPATH:$($t.MsvcRoot)\lib\spectre\arm64" "/LIBPATH:$($t.MsvcRoot)\lib\arm64" `
+              ntoskrnl.lib hal.lib wdfldr.lib wdfdriverentry.lib BufferOverflowFastFailK.lib libcntpr.lib "/OUT:res\$n.sys" "res\$n.obj"
+            if ($LASTEXITCODE) { throw "$n did not link" }
+          }
+          "PI5_GUARD_SYS=$PWD\res\pi5vc7guard.sys" >> $env:GITHUB_ENV
+          # The adapted files, checked with the driver's own options before the long build.
+          foreach ($n in 'pi5_gpu', 'dxgk_entry_m1', 'vc7_node0', 'vc7_mbox') {
+            & $t.ClExe /nologo /Zs /W4 /WX /wd4201 /wd4214 /wd4324 /O2 /kernel /utf-8 /D_ARM64_ /DARM64 /D_WIN64 /D_UNICODE /DUNICODE `
+              /DRASPUTWIN_PURE_WDM /DNTDDI_VERSION=0x0A000010 /DDXGKDDI_INTERFACE_VERSION=0xC004 /external:anglebrackets /external:W0 `
+              /Irw\drivers\vc7km /Irw\drivers\include "/external:I$($t.MsvcRoot)\include" "/external:I$($t.KitInc)\km" `
+              "/external:I$($t.KitInc)\shared" "/external:I$($t.KitInc)\ucrt" "/external:I$($t.KitInc)\km\crt" "rw\drivers\vc7km\$n.c"
+            if ($LASTEXITCODE) { throw "$n does not compile" }
+          }
+          powershell -NoProfile -ExecutionPolicy Bypass -File .\rw\tools\windows\New-DriverSigningCert.ps1 -InstallLocalTrust
+          if ($LASTEXITCODE) { throw 'certificate failed' }
+          $cert = Get-ChildItem Cert:\LocalMachine\My | Where-Object Subject -eq 'CN=Pi 5 graphics test build' | Select-Object -First 1
+          Copy-Item res\pi5vc7gpu.sys, gfx\rasputwin\pi5vc7gpu.inf out\pi5vc7gpu
+          & $t.SignTool sign /q /sm /s My /sha1 $cert.Thumbprint /fd SHA256 out\pi5vc7gpu\pi5vc7gpu.sys
+          if ($LASTEXITCODE) { throw 'signing failed' }
+          Invoke-Inf2Cat -Inf2CatExe $t.Inf2Cat -DriverDir "$PWD\out\pi5vc7gpu"
+          & $t.SignTool sign /q /sm /s My /sha1 $cert.Thumbprint /fd SHA256 out\pi5vc7gpu\pi5vc7gpu.cat
+          if ($LASTEXITCODE) { throw 'catalog signing failed' }
+      - name: Graphics driver
+        run: |
+          $tools = "$PWD\rw\tools\windows"
+          powershell -NoProfile -ExecutionPolicy Bypass -File $tools\build_vc7_shader_deps.ps1 -DepsRoot $env:RASPUTWIN_DEPS
+          if ($LASTEXITCODE) { throw 'shader compiler failed' }
+          foreach ($s in 'build_vc7v3d', 'build_vc7umd11') {
+            powershell -NoProfile -ExecutionPolicy Bypass -File $tools\$s.ps1 -DepsRoot $env:RASPUTWIN_DEPS
+            if ($LASTEXITCODE) { throw "$s failed" }
+          }
+          powershell -NoProfile -ExecutionPolicy Bypass -File $tools\build_vc7_gpu.ps1
+          if ($LASTEXITCODE) { throw 'driver failed' }
+          New-Item out\vc7km, out\tests -ItemType Directory -Force | Out-Null
+          Copy-Item rw\drivers\vc7km\out\arm64\* out\vc7km -Include *.sys, *.dll, *.inf, *.cat
+          Copy-Item $tools\RasPutWinDriverCA.cer out\pi5-vc7-test.cer
+          Copy-Item rw\LICENSE out\LICENSE-RasPutWin.txt
+          Copy-Item rw\umd\THIRD_PARTY_NOTICES.md out\
+          powershell -NoProfile -ExecutionPolicy Bypass -File $tools\build_vc7_m2_test.ps1 -DepsRoot $env:RASPUTWIN_DEPS
+          if ($LASTEXITCODE) { Write-Host '::warning::test program did not build'; $global:LASTEXITCODE = 0 }
+          else { Copy-Item rw\tools\windows\out\arm64\*.exe out\tests }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pi5-vc7
+          if-no-files-found: error
+          path: out

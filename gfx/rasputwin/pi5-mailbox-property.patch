@@ -1,0 +1,136 @@
+diff -ru a/common/pi5-mailbox.h b/common/pi5-mailbox.h
+--- a/common/pi5-mailbox.h	2026-12-27 20:54:07.494490864 -0800
++++ b/common/pi5-mailbox.h	2026-12-27 20:54:07.497558362 -0800
+@@ -48,6 +48,11 @@
+     uint64_t DmaAddress;
+ } PI5_MAILBOX_STATS;
+ 
++/* Kernel-only firmware property buffer: [bytes, 0, tag, size, code, data..., 0]. Several
++ * tags may follow each other. Only clock tags and "display taken over" are accepted, and
++ * clocks held through IOCTL_PI5_MAILBOX_CLOCK_CONTROL cannot be changed. */
++#define IOCTL_PI5_MAILBOX_PROPERTY CTL_CODE(0x8271, 0x800, METHOD_BUFFERED, FILE_ANY_ACCESS)
++
+ /* Per-connector queries use firmware display IDs internally. Port 0/1 means
+  * the board's HDMI 1/2; callers never select the legacy global framebuffer. */
+ #define IOCTL_PI5_MAILBOX_DISPLAY_QUERY CTL_CODE(FILE_DEVICE_UNKNOWN, 0x853, METHOD_BUFFERED, FILE_READ_DATA)
+diff -ru a/pi5-mailbox/driver.c b/pi5-mailbox/driver.c
+--- a/pi5-mailbox/driver.c	2026-12-27 20:54:07.492890714 -0800
++++ b/pi5-mailbox/driver.c	2026-12-27 20:54:07.496009742 -0800
+@@ -606,6 +606,63 @@
+     WdfRequestCompleteWithInformation(request, status, NT_SUCCESS(status) ? sizeof(*output) : 0);
+ }
+ 
++static BOOLEAN PropertyValid(DEVICE_CONTEXT *c, ULONG tag, ULONG bytes, const uint32_t *data)
++{
++    switch (tag) {
++    case 0x30001: case 0x30002: case 0x30004: case 0x30007: case 0x30047:
++        return bytes == 8 && data[0] && data[0] <= 16;
++    case 0x38001: case 0x38002:
++        if (bytes != (tag == 0x38001 ? 8u : 12u)) return FALSE;
++        if (data[0] == 5) return !c->Clocks[1].Owner && !c->Clocks[1].Abandoned;
++        return data[0] == 4 || data[0] == 11 || data[0] == 13 || data[0] == 14 || data[0] == 16;
++    case 0x30066: return bytes == 0;
++    default: return FALSE;
++    }
++}
++
++static void Property(DEVICE_CONTEXT *c, WDFREQUEST request, size_t outputLength, size_t inputLength)
++{
++    uint32_t *w, data[MBX_BUFFER_BYTES / 4];
++    ULONG i, j, words = (ULONG)(inputLength / 4), bytes = 0;
++    MBX_RESULT result = MbxOk;
++    NTSTATUS status;
++    if (WdfRequestGetRequestorMode(request) != KernelMode) {
++        WdfRequestComplete(request, STATUS_ACCESS_DENIED); return;
++    }
++    if (inputLength < 24 || inputLength > MBX_BUFFER_BYTES || (inputLength & 3) || outputLength < inputLength) {
++        WdfRequestComplete(request, STATUS_INVALID_BUFFER_SIZE); return;
++    }
++    status = WdfRequestRetrieveOutputBuffer(request, inputLength, (PVOID *)&w, NULL);
++    if (!NT_SUCCESS(status)) { WdfRequestComplete(request, status); return; }
++    if (w[0] != inputLength || w[1]) { WdfRequestComplete(request, STATUS_INVALID_PARAMETER); return; }
++    status = Lock(c);
++    if (!NT_SUCCESS(status)) { WdfRequestComplete(request, status); return; }
++    if (!c->Stats.Online || !c->Stats.Owned) status = STATUS_DEVICE_NOT_READY;
++    for (i = 2; NT_SUCCESS(status) && result == MbxOk && i < words && w[i]; i += 3 + bytes / 4) {
++        if (i + 3 > words) { status = STATUS_INVALID_PARAMETER; break; }
++        bytes = w[i + 1];
++        if ((bytes & 3) || bytes > (words - i - 3) * 4 || !PropertyValid(c, w[i], bytes, w + i + 3)) {
++            status = STATUS_INVALID_PARAMETER; break;
++        }
++        for (j = 0; j < bytes / 4; ++j) data[j] = w[i + 3 + j];
++        c->Transport.Property = 1;
++        result = MbxTransfer(&c->Transport, w[i], data, bytes);
++        c->Transport.Property = 0;
++        c->Stats.LastTag = w[i];
++        if (result != MbxOk) break;
++        for (j = 0; j < bytes / 4; ++j) w[i + 3 + j] = data[j];
++        w[i + 2] = 0x80000000u | bytes;
++    }
++    if (NT_SUCCESS(status)) {
++        if (result == MbxOk) w[1] = 0x80000000u;
++        else if (result == MbxFirmwareError) w[1] = 0x80000001u;
++        else status = result == MbxTimeout ? STATUS_IO_TIMEOUT : STATUS_DEVICE_PROTOCOL_ERROR;
++    }
++    c->Stats.LastStatus = (ULONG)status;
++    WdfWaitLockRelease(c->Lock);
++    WdfRequestCompleteWithInformation(request, status, NT_SUCCESS(status) ? inputLength : 0);
++}
++
+ _Use_decl_annotations_
+ void Control(WDFQUEUE queue, WDFREQUEST request, size_t outputLength, size_t inputLength, ULONG code)
+ {
+@@ -620,6 +677,9 @@
+     if (code == IOCTL_PI5_MAILBOX_DISPLAY_QUERY) {
+         DisplayQuery(c, request, outputLength, inputLength); return;
+     }
++    if (code == IOCTL_PI5_MAILBOX_PROPERTY) {
++        Property(c, request, outputLength, inputLength); return;
++    }
+     if (code == IOCTL_PI5_MAILBOX_CLOCK_CONTROL) {
+         ClockControl(c, request, outputLength, inputLength); return;
+     }
+diff -ru a/pi5-mailbox/mailbox.c b/pi5-mailbox/mailbox.c
+--- a/pi5-mailbox/mailbox.c	2026-12-27 20:54:07.492912339 -0800
++++ b/pi5-mailbox/mailbox.c	2026-12-27 20:54:07.496031524 -0800
+@@ -43,7 +43,7 @@
+ {
+     uint64_t deadline;
+     uint32_t size, message, reply, i;
+-    if (!t || !t->Buffer || !data || !tag || !bytes || (bytes & 3) ||
++    if (!t || !t->Buffer || !data || !tag || (!bytes && !t->Property) || (bytes & 3) ||
+         bytes > MBX_BUFFER_BYTES - 24 || (t->Address & 15) ||
+         t->Address < 0xc0000000u || t->Address > UINT32_MAX - MBX_BUFFER_BYTES + 1)
+         return MbxInvalid;
+@@ -90,7 +90,7 @@
+      * response length; the selector and value still occupy eight bytes.
+      * Accept that exact encoding as well as the full payload length. */
+     if (t->Buffer[1] != 0x80000000u ||
+-        (t->Buffer[4] != (0x80000000u | bytes) &&
++        (!t->Property && t->Buffer[4] != (0x80000000u | bytes) &&
+          !((tag == 0x30087u || tag == 0x38087u) && bytes == 8 && t->Buffer[4] == 0x80000004u) &&
+          !(tag == 0x38002u && bytes == 12 && t->Buffer[4] == 0x80000008u) &&
+          /* Display timing/selection setters have no reply data used by the
+diff -ru a/pi5-mailbox/mailbox.h b/pi5-mailbox/mailbox.h
+--- a/pi5-mailbox/mailbox.h	2026-12-27 20:54:07.492924045 -0800
++++ b/pi5-mailbox/mailbox.h	2026-12-27 20:54:07.496043933 -0800
+@@ -23,6 +23,7 @@
+     uint32_t Address;
+     uint32_t Fault, Unsafe, Transactions, Failures, Timeouts, ForeignReplies;
+     uint32_t LastReply;
++    uint32_t Property; /* Accept any per-tag reply length and an empty request. */
+ } MBX_TRANSPORT;
+ 
+ /* Caller owns serialization and a HAL common buffer. A submitted buffer may
+diff -ru a/pi5-mailbox/pi5mailbox.inf b/pi5-mailbox/pi5mailbox.inf
+--- a/pi5-mailbox/pi5mailbox.inf	2026-12-27 20:54:07.492933495 -0800
++++ b/pi5-mailbox/pi5mailbox.inf	2026-12-27 20:54:07.496052816 -0800
+@@ -4,7 +4,7 @@
+ Class=System
+ ClassGuid={4d36e97d-e325-11ce-bfc1-08002be10318}
+ Provider=%Provider%
+-DriverVer=09/27/2026,0.1.0.16
++DriverVer=12/28/2026,0.1.0.18
+ CatalogFile=pi5mailbox.cat
+ PnpLockdown=1
+ [Manufacturer]

@@ -1,0 +1,54 @@
+# Mesa's Direct3D 10 layer over its V3D driver, for Windows ARM64. Runs on Linux;
+# the Microsoft driver-kit headers it needs come from the WDK package on NuGet and
+# are not stored in the repository or the artifact.
+name: Try Mesa Vulkan (v3dv) for Pi 5
+on:
+  workflow_dispatch:
+  push:
+    branches: [main, wifi-fix]
+    paths: ["gfx/mesa/**", ".github/workflows/mesa-vulkan.yml"]
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Tools
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq flex bison glslang-tools >/dev/null
+          pip install -q --break-system-packages ziglang==0.17.1 meson ninja mako pyyaml packaging
+      - name: Driver-kit headers
+        run: |
+          # d3dkmthk.h and friends are in the SDK package, the DDI headers in the WDK one.
+          for id in wdk.arm64 sdk.cpp; do
+            base=https://api.nuget.org/v3-flatcontainer/microsoft.windows.$id
+            v=$(curl -sf $base/index.json | python3 -c 'import json,sys; print([v for v in json.load(sys.stdin)["versions"] if v.startswith("10.0.26100.") and "-" not in v][-1])')
+            echo "$id $v"
+            curl -sfL -o $id.nupkg $base/$v/microsoft.windows.$id.$v.nupkg
+            unzip -q $id.nupkg 'c/Include/*' -d $id
+          done
+      - uses: actions/cache/restore@v4
+        with:
+          path: ~/.cache/zig
+          key: zig-mesavk-${{ github.run_id }}
+          restore-keys: zig-mesavk-
+      - name: Build
+        shell: bash
+        run: |
+          set -o pipefail
+          sh gfx/mesa/build-vulkan.sh "$RUNNER_TEMP/mesa" "$PWD"/wdk.arm64/c/Include/10.0.* "$PWD"/sdk.cpp/c/Include/10.0.* 2>&1 | tee build.log
+      # Kept even when the build fails, so a retry only recompiles what changed.
+      - uses: actions/cache/save@v4
+        if: always()
+        with:
+          path: ~/.cache/zig
+          key: zig-mesavk-${{ github.run_id }}
+      - name: Show errors
+        if: failure()
+        run: grep -E -A4 "error:|^FAILED|undefined symbol" build.log | grep -v _WIN32_WINNT | head -200 || true
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pi5-vulkan
+          if-no-files-found: warn
+          path: ${{ runner.temp }}/mesa/vkout

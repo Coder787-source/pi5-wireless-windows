@@ -1,0 +1,125 @@
+# First stage of the HEVC decoder port: the bring-up driver, and the mailbox driver that
+# now lets it switch the decoder's clock. Signing keys exist only on the runner.
+name: Build Pi 5 HEVC decoder
+on:
+  workflow_dispatch:
+  push:
+    branches: [wifi-fix]
+    paths: ["hevc/**", "gfx/rasputwin/pi5-mailbox-property.patch", ".github/workflows/hevc.yml"]
+permissions:
+  contents: read
+env:
+  RASPUTWIN_COMMIT: 35d402dd4d057fca83eb584d2de7b890f2a1f002652c16a69fcf2f87f31407b8
+  DRIVERS_COMMIT: bbafe94
+jobs:
+  mailbox:
+    runs-on: windows-2022
+    defaults: { run: { shell: powershell } }
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build the mailbox driver
+        run: |
+          git clone -q -c core.autocrlf=false https://github.com/damian5466/rpi5-windows-drivers.git upstream
+          if ($LASTEXITCODE) { throw 'clone failed' }
+          git -C upstream checkout -q $env:DRIVERS_COMMIT
+          if ($LASTEXITCODE) { throw 'checkout failed' }
+          git -C upstream apply --verbose --ignore-whitespace "$env:GITHUB_WORKSPACE\gfx\rasputwin\pi5-mailbox-property.patch"
+          if ($LASTEXITCODE) { throw 'patch failed' }
+          $cert = New-SelfSignedCertificate -Type CodeSigningCert -Subject 'CN=Pi 5 mailbox test build' `
+            -CertStoreLocation Cert:\CurrentUser\My -HashAlgorithm SHA256 -NotAfter (Get-Date).AddYears(5)
+          .\upstream\build.ps1 -Driver pi5-mailbox -Output "$env:GITHUB_WORKSPACE\out" -CertificateThumbprint $cert.Thumbprint
+          Export-Certificate -Cert $cert -FilePath .\out\pi5-mailbox-test.cer | Out-Null
+          Remove-Item "Cert:\CurrentUser\My\$($cert.Thumbprint)" -DeleteKey
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pi5-mailbox
+          if-no-files-found: error
+          path: |
+            out
+            !out/.work
+  hevc:
+    runs-on: windows-11-arm
+    timeout-minutes: 20
+    defaults: { run: { shell: pwsh } }
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build the decoder driver
+        run: |
+          git clone -q -c core.autocrlf=false https://github.com/jay0lee/rasputwin.git rw
+          if ($LASTEXITCODE) { throw 'clone failed' }
+          git -C rw checkout -q $env:RASPUTWIN_COMMIT
+          if ($LASTEXITCODE) { throw 'checkout failed' }
+          . .\rw\tools\windows\Resolve-BuildToolchain.ps1
+          $t = Resolve-RasPutWinToolchain -RequireWdk -RequireSpectre
+          New-Item obj, out -ItemType Directory -Force | Out-Null
+          & $t.ClExe /nologo /c /W4 /WX /wd4201 /wd4214 /wd4324 /Qspectre /O2 /Oi /Gy /GF /Gs4096 /kernel /Zl `
+            /D_ARM64_ /DARM64 /D_WIN64 /D_UNICODE /DUNICODE /DKMDF_VERSION_MAJOR=1 /DKMDF_VERSION_MINOR=33 /DNTDDI_VERSION=0x0A000010 `
+            /external:anglebrackets /external:W0 "/external:I$($t.MsvcRoot)\include" "/external:I$($t.KitInc)\km" `
+            "/external:I$($t.KitInc)\shared" "/external:I$($t.KitInc)\ucrt" "/external:I$($t.KitInc)\km\crt" "/external:I$($t.WdfInc)" `
+            /Foobj\ /MP hevc\pi5hevc.c hevc\decode.c
+          if ($LASTEXITCODE) { throw 'did not compile' }
+          & $t.LinkExe /NOLOGO /DRIVER /NODEFAULTLIB /SUBSYSTEM:NATIVE,10.00 /MACHINE:ARM64 /ENTRY:FxDriverEntry `
+            "/LIBPATH:$($t.KitLib)\km\arm64" "/LIBPATH:$($t.WdfLib)" "/LIBPATH:$($t.MsvcRoot)\lib\spectre\arm64" "/LIBPATH:$($t.MsvcRoot)\lib\arm64" `
+            ntoskrnl.lib hal.lib wdfldr.lib wdfdriverentry.lib BufferOverflowFastFailK.lib libcntpr.lib /OUT:out\pi5hevc.sys obj\pi5hevc.obj obj\decode.obj
+          if ($LASTEXITCODE) { throw 'did not link' }
+          New-Item tool -ItemType Directory -Force | Out-Null
+          & $t.ClExe /nologo /W4 /WX /O2 /MT /external:anglebrackets /external:W0 /Ihevc `
+            "/external:I$($t.MsvcRoot)\include" "/external:I$($t.KitInc)\um" "/external:I$($t.KitInc)\shared" "/external:I$($t.KitInc)\ucrt" `
+            /Fotool\ hevc\tool\pi5hevctest.c /link /MACHINE:ARM64 /OUT:tool\pi5hevctest.exe bcrypt.lib `
+            "/LIBPATH:$($t.MsvcRoot)\lib\arm64" "/LIBPATH:$($t.KitLib)\um\arm64" "/LIBPATH:$($t.KitLib)\ucrt\arm64"
+          if ($LASTEXITCODE) { throw 'test tool did not build' }
+          Copy-Item hevc\test\*.job tool
+          & $t.ClExe /nologo /W3 /WX /wd4018 /wd4267 /O2 /MT /std:c11 /D_CRT_SECURE_NO_WARNINGS /external:anglebrackets /external:W0 /Ihevc\user\compat /Ihevc\user `
+            "/external:I$($t.MsvcRoot)\include" "/external:I$($t.KitInc)\um" "/external:I$($t.KitInc)\shared" "/external:I$($t.KitInc)\ucrt" `
+            /Fotool\ hevc\tool\pi5hevcdec.c hevc\user\h265parse.c hevc\user\h265dec.c hevc\user\cmdgen.c /link /MACHINE:ARM64 /OUT:tool\pi5hevcdec.exe bcrypt.lib `
+            "/LIBPATH:$($t.MsvcRoot)\lib\arm64" "/LIBPATH:$($t.KitLib)\um\arm64" "/LIBPATH:$($t.KitLib)\ucrt\arm64"
+          if ($LASTEXITCODE) { throw 'decoder tool did not build' }
+          $user = "/external:I$($t.KitInc)\um"
+          $cl = @('/nologo','/W3','/WX','/wd4018','/wd4267','/O2','/MT','/D_CRT_SECURE_NO_WARNINGS','/external:anglebrackets','/external:W0',
+            '/Ihevc\user\compat','/Ihevc\user',"/external:I$($t.MsvcRoot)\include",$user,"/external:I$($t.KitInc)\shared","/external:I$($t.KitInc)\ucrt","/external:I$($t.KitInc)\winrt")
+          $lib = @("/LIBPATH:$($t.MsvcRoot)\lib\arm64","/LIBPATH:$($t.KitLib)\um\arm64","/LIBPATH:$($t.KitLib)\ucrt\arm64")
+          New-Item mftobj -ItemType Directory -Force | Out-Null
+          & $t.ClExe @cl /c /std:c11 /Fomftobj\ hevc\user\h265parse.c hevc\user\h265dec.c hevc\user\cmdgen.c
+          if ($LASTEXITCODE) { throw 'decoder sources did not build' }
+          & $t.ClExe @cl /EHsc /LD /Fomftobj\ hevc\mft\pi5hevcmft.cpp mftobj\h265parse.obj mftobj\h265dec.obj mftobj\cmdgen.obj /link /MACHINE:ARM64 `
+            /DEF:hevc\mft\pi5hevcmft.def /OUT:tool\pi5hevcmft.dll mfplat.lib mf.lib mfuuid.lib ole32.lib advapi32.lib runtimeobject.lib @lib
+          if ($LASTEXITCODE) { throw 'video decoder component did not build' }
+          & $t.ClExe @cl /EHsc /Fomftobj\ hevc\mft\mfttest.cpp /link /MACHINE:ARM64 /OUT:tool\pi5hevcmfttest.exe `
+            mfplat.lib mfreadwrite.lib mfuuid.lib ole32.lib bcrypt.lib @lib
+          if ($LASTEXITCODE) { throw 'video decoder test did not build' }
+          Copy-Item hevc\test\clips\* tool
+          Copy-Item hevc\pi5hevc.inf, hevc\LICENSE out
+          $cert = New-SelfSignedCertificate -Type CodeSigningCert -Subject 'CN=Pi 5 HEVC test build' `
+            -CertStoreLocation Cert:\CurrentUser\My -HashAlgorithm SHA256 -NotAfter (Get-Date).AddYears(5)
+          & $t.SignTool sign /q /s My /sha1 $cert.Thumbprint /fd SHA256 out\pi5hevc.sys
+          if ($LASTEXITCODE) { throw 'signing failed' }
+          Invoke-Inf2Cat -Inf2CatExe $t.Inf2Cat -DriverDir "$PWD\out"
+          & $t.SignTool sign /q /s My /sha1 $cert.Thumbprint /fd SHA256 out\pi5hevc.cat
+          if ($LASTEXITCODE) { throw 'catalog signing failed' }
+          Export-Certificate -Cert $cert -FilePath out\pi5-hevc-test.cer | Out-Null
+          # The decoder again as a package, so that Store apps such as Media Player can use it.
+          $makeappx = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\10.*\*\makeappx.exe" | Where-Object { $_.Directory.Name -in 'arm64', 'x64' } |
+            Sort-Object { [version]$_.Directory.Parent.Name }, { $_.Directory.Name } | Select-Object -Last 1
+          if (!$makeappx) { throw 'makeappx not found' }
+          New-Item pkg\arm64, pkg\Assets -ItemType Directory -Force | Out-Null
+          Copy-Item hevc\appx\AppxManifest.xml pkg
+          Copy-Item hevc\appx\Assets\* pkg\Assets
+          Copy-Item tool\pi5hevcmft.dll pkg\arm64
+          & $t.SignTool sign /q /s My /sha1 $cert.Thumbprint /fd SHA256 pkg\arm64\pi5hevcmft.dll
+          if ($LASTEXITCODE) { throw 'decoder component signing failed' }
+          & $makeappx.FullName pack /o /nv /d pkg /p out\pi5hevc-ext.msix
+          if ($LASTEXITCODE) { throw 'package failed' }
+          & $t.SignTool sign /q /s My /sha1 $cert.Thumbprint /fd SHA256 out\pi5hevc-ext.msix
+          if ($LASTEXITCODE) { throw 'package signing failed' }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pi5-hevc
+          if-no-files-found: error
+          path: out
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pi5-hevc-test
+          if-no-files-found: error
+          path: |
+            tool
+            !tool/*.obj
