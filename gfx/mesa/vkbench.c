@@ -143,8 +143,8 @@ int main(void)
 
     VkCommandPoolCreateInfo cpi = { VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO, NULL, 0, family };
     VkCommandPool pool; CHECK(CreateCommandPool(dev, &cpi, NULL, &pool));
-    VkCommandBufferAllocateInfo cai = { VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO, NULL, pool, VK_COMMAND_BUFFER_LEVEL_PRIMARY, 3 };
-    VkCommandBuffer cbs3[3]; CHECK(AllocateCommandBuffers(dev, &cai, cbs3));
+    VkCommandBufferAllocateInfo cai = { VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO, NULL, pool, VK_COMMAND_BUFFER_LEVEL_PRIMARY, 6 };
+    VkCommandBuffer cbs3[6]; CHECK(AllocateCommandBuffers(dev, &cai, cbs3));
     VkFenceCreateInfo fci = { VK_STRUCTURE_TYPE_FENCE_CREATE_INFO, NULL, 0 };
     VkFence fence; CHECK(CreateFence(dev, &fci, NULL, &fence));
     VkCommandBufferBeginInfo cbi = { VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO, NULL, 0, NULL };
@@ -185,6 +185,27 @@ int main(void)
     CmdEndRendering(cbs3[2]);
     CHECK(EndCommandBuffer(cbs3[2]));
 
+    /* 3: one tiny compute dispatch */
+    CHECK(BeginCommandBuffer(cbs3[3], &cbi));
+    CmdBindPipeline(cbs3[3], VK_PIPELINE_BIND_POINT_COMPUTE, cp);
+    CmdBindDescriptorSets(cbs3[3], VK_PIPELINE_BIND_POINT_COMPUTE, cl, 0, 1, &ds, 0, NULL);
+    CmdDispatch(cbs3[3], 1, 1, 1);
+    CHECK(EndCommandBuffer(cbs3[3]));
+    /* 4: a render pass over a 64x64 area with a single triangle */
+    CHECK(BeginCommandBuffer(cbs3[4], &cbi));
+    CmdPipelineBarrier(cbs3[4], VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, 0, 0, NULL, 0, NULL, 1, &b1);
+    VkRenderingInfo ri2 = { VK_STRUCTURE_TYPE_RENDERING_INFO, NULL, 0, { {0, 0}, {64, 64} }, 1, 0, 1, &att, NULL, NULL };
+    CmdBeginRendering(cbs3[4], &ri2);
+    CmdBindPipeline(cbs3[4], VK_PIPELINE_BIND_POINT_GRAPHICS, gp);
+    CmdDraw(cbs3[4], 3, 1, 0, 0);
+    CmdEndRendering(cbs3[4]);
+    CHECK(EndCommandBuffer(cbs3[4]));
+    /* 5: 4 KB buffer copy */
+    CHECK(BeginCommandBuffer(cbs3[5], &cbi));
+    VkBufferCopy bc2 = { 0, 0, 4096 };
+    CmdCopyBuffer(cbs3[5], ca, cb2, 1, &bc2);
+    CHECK(EndCommandBuffer(cbs3[5]));
+
     for (int pass = 0; pass < 2; ++pass) {   /* pass 0 warms up and compiles lazily created state; pass 1 is reported */
         for (int t = 0; t < 3; ++t) {
             CHECK(ResetFences(dev, 1, &fence));
@@ -197,6 +218,24 @@ int main(void)
             if (t == 0) printf("BENCH compute: %.2f GFLOPS (%d dispatches of %u threads in %.3f s)\n", (double)creps * NTHREADS * 512.0 / dt / 1e9, creps, NTHREADS, dt);
             if (t == 1) printf("BENCH copy: %.2f GB/s (%d x %u MB in %.3f s)\n", (double)ccopies * COPY_BYTES / dt / 1e9, ccopies, COPY_BYTES >> 20, dt);
             if (t == 2) printf("BENCH fill: %.0f Mpixels/s (%d full-screen draws of %dx%d in %.3f s, %.1f fps equivalent)\n", (double)ndraws * CW * CH / dt / 1e6, ndraws, CW, CH, dt, 1.0 / (dt / ndraws));
+        }
+    }
+    /* Per-job latency: submit one tiny job and wait for its fence, many times. */
+    {
+        static const char *lname[3] = { "tiny compute (1 workgroup)", "render pass 64x64, 1 triangle", "4 KB buffer copy" };
+        for (int k = 0; k < 3; ++k) {
+            enum { N = 200 }; double v[N];
+            for (int i = 0; i < N; ++i) {
+                CHECK(ResetFences(dev, 1, &fence));
+                VkSubmitInfo si = { VK_STRUCTURE_TYPE_SUBMIT_INFO, NULL, 0, NULL, NULL, 1, &cbs3[3 + k], 0, NULL };
+                double t0 = now();
+                CHECK(QueueSubmit(queue, 1, &si, fence));
+                CHECK(WaitForFences(dev, 1, &fence, VK_TRUE, 60ull * 1000000000ull));
+                v[i] = (now() - t0) * 1000.0;
+            }
+            for (int a = 1; a < N; ++a) { double x = v[a]; int b = a - 1; while (b >= 0 && v[b] > x) { v[b + 1] = v[b]; --b; } v[b + 1] = x; }
+            double sum = 0; for (int i = 0; i < N; ++i) sum += v[i];
+            printf("BENCH latency %-30s: min %.2f ms, median %.2f ms, p95 %.2f ms, avg %.2f ms (%d jobs)\n", lname[k], v[0], v[N / 2], v[N * 95 / 100], sum / N, N);
         }
     }
     printf("BENCH done\n");
