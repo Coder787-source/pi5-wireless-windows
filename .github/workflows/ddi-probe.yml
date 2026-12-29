@@ -1,0 +1,32 @@
+# Lists the video-decode parts of the driver-kit user-mode display driver headers.
+name: Probe video decode DDI headers
+on:
+  workflow_dispatch:
+  push:
+    branches: [wifi-fix]
+    paths: [".github/workflows/ddi-probe.yml"]
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Driver-kit headers
+        run: |
+          for id in wdk.arm64 sdk.cpp; do
+            base=https://api.nuget.org/v3-flatcontainer/microsoft.windows.$id
+            v=$(curl -sf $base/index.json | python3 -c 'import json,sys; print([v for v in json.load(sys.stdin)["versions"] if v.startswith("10.0.26100.") and "-" not in v][-1])')
+            curl -sfL -o $id.nupkg $base/$v/microsoft.windows.$id.$v.nupkg
+            unzip -q $id.nupkg 'c/Include/*' -d $id
+          done
+      - name: Dump
+        run: |
+          mkdir out
+          inc=$(ls -d wdk.arm64/c/Include/10.0.*/)
+          ls $inc | grep -i -E "umddi|dxva|d3d11|video" > out/headers.txt || true
+          for f in $inc/um/d3d10umddi.h $inc/shared/d3d10umddi.h; do [ -f $f ] && echo $f >> out/where.txt; done
+          grep -rIl -i "VIDEODECODER" $inc > out/files.txt || true
+          for f in $(cat out/files.txt | head -5); do b=$(basename $f); grep -n -i "video" $f > out/$b.video.txt; done
+          ls -la out
+      - uses: actions/upload-artifact@v4
+        with: { name: ddi-probe, path: out }
