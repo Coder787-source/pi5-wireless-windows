@@ -1,5 +1,5 @@
 diff --git a/cyw-bluetooth/device.c b/cyw-bluetooth/device.c
-index b542963..f29beb0 100644
+index b542963..42dea20 100644
 --- a/cyw-bluetooth/device.c
 +++ b/cyw-bluetooth/device.c
 @@ -16,6 +16,21 @@ static VOID BtDelay(ULONG Milliseconds)
@@ -178,3 +178,12 @@ index b542963..f29beb0 100644
      // The BCM ROM acknowledges reset before it can accept the next command.
      // Match btbcm_reset()'s post-completion settling interval.
      BtDelay(100);
+@@ -297,6 +376,8 @@ Done:
+         if (!NT_SUCCESS(query)) modem = 0;
+         DoTrace(LEVEL_ERROR, TFLAG_IO, ("Modem status %!STATUS! lines %lx", query, modem));
+     }
++    /* Diagnosis: keep the power pin driven for a while after a failure so its state can be sampled. */
++    if (!NT_SUCCESS(status)) BtDelay(10000);
+     BtCheckpoint(c, stage, status);
+     return NT_SUCCESS(status);
+ }
