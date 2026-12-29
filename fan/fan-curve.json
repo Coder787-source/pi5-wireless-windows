@@ -1,0 +1,8 @@
+{
+  "_help": "points = [temperature C, fan percent]. Fan speed is interpolated between points. The driver still forces full speed at 75 C or on any sensor/fan fault.",
+  "points": [[45, 20], [55, 35], [62, 55], [68, 75], [72, 100]],
+  "minPercent": 20,
+  "holdMs": 6000,
+  "intervalMs": 2000,
+  "maxTempAgeMs": 5000
+}
