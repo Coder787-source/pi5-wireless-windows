@@ -11,7 +11,7 @@ index cbf8871..c3b85fc 100644
      status = WdfObjectAllocateContext(Request, &attributes, &context);
      if (!NT_SUCCESS(status)) return status;
 diff --git a/cyw-bluetooth/device.c b/cyw-bluetooth/device.c
-index b542963..3b086d0 100644
+index b542963..de137b2 100644
 --- a/cyw-bluetooth/device.c
 +++ b/cyw-bluetooth/device.c
 @@ -32,6 +32,47 @@ VOID BtCheckpoint(PFDO_EXTENSION c, ULONG Stage, NTSTATUS Status)
@@ -62,7 +62,23 @@ index b542963..3b086d0 100644
  static NTSTATUS BtIoctl(WDFIOTARGET Target, ULONG Code, PVOID Input, ULONG Length)
  {
      WDF_MEMORY_DESCRIPTOR input;
-@@ -188,7 +229,9 @@ BOOLEAN DeviceInitialize(PFDO_EXTENSION c, WDFIOTARGET Target, WDFREQUEST Reques
+@@ -163,11 +204,13 @@ NTSTATUS DeviceEnable(WDFDEVICE Device, BOOLEAN Enabled)
+     }
+     status = BtPin(c, 0);
+     if (!NT_SUCCESS(status)) return status;
+-    BtDelay(50);
++    // Hold BT_REG_ON low long enough for the chip to fully power down; a short pulse
++    // can leave firmware from the previous run alive, at a different baud rate.
++    BtDelay(Enabled ? 400 : 50);
+     if (Enabled) {
+         status = BtPin(c, 1);
+         if (NT_SUCCESS(status)) {
+-            BtDelay(150);
++            BtDelay(300);
+             flow.FlowReplace = SERIAL_RTS_HANDSHAKE;
+             status = BtIoctl(c->IoTargetSerial, IOCTL_SERIAL_SET_HANDFLOW, &flow, sizeof(flow));
+         }
+@@ -188,7 +231,9 @@ BOOLEAN DeviceInitialize(PFDO_EXTENSION c, WDFIOTARGET Target, WDFREQUEST Reques
      ULONG size = 0, offset = 0, stage = 40;
      SERIAL_BAUD_RATE baud = {115200};
      SERIAL_LINE_CONTROL line = {STOP_BIT_1, NO_PARITY, 8};
@@ -73,7 +89,7 @@ index b542963..3b086d0 100644
      SERIAL_TIMEOUTS timeouts = {0};
      ULONG purge = SERIAL_PURGE_RXCLEAR | SERIAL_PURGE_TXCLEAR;
      NTSTATUS status;
-@@ -203,7 +246,18 @@ BOOLEAN DeviceInitialize(PFDO_EXTENSION c, WDFIOTARGET Target, WDFREQUEST Reques
+@@ -203,7 +248,18 @@ BOOLEAN DeviceInitialize(PFDO_EXTENSION c, WDFIOTARGET Target, WDFREQUEST Reques
      status = BtIoctl(Target, IOCTL_SERIAL_SET_TIMEOUTS, &timeouts, sizeof(timeouts)); if (!NT_SUCCESS(status)) goto Done;
      status = BtIoctl(Target, IOCTL_SERIAL_PURGE, &purge, sizeof(purge)); if (!NT_SUCCESS(status)) goto Done;
      stage = 50; BtCheckpoint(c, stage, STATUS_PENDING);
