@@ -23,7 +23,7 @@ This list is newer than the notes below it. Everything here was tried on one Pi 
 | Windows 11 from an NVMe SSD | Starts, using a patched driver that is not included here |
 | Wi-Fi (this repo's driver) | Works on 5 GHz Wi-Fi 5; about 91 Mbps down and 40 up in one test |
 | Graphics driver | [RasPutWin](https://github.com/jay0lee/rasputwin)'s driver, installed over the top. Browsers report hardware-accelerated WebGL, WebGPU and video decode |
-| Vulkan (Mesa v3dv, `gfx/mesa`) | Experimental. Image/buffer copies, a drawn triangle and a compute shader gave correct results, and frames can be shown in a window. Only registered by hand; slow window output; Edge's Vulkan path rejects it; PPSSPP starts with it but is not yet checked on a game |
+| Vulkan (Mesa v3dv, `gfx/mesa`) | Experimental. Buffer and image copies, texture uploads (8-bit and packed 16-bit formats, odd sizes, mipmaps), a drawn triangle and a compute shader give correct results, and frames can be shown in a window. Chrome with `--use-angle=vulkan` gets WebGL and WebGL2 on it. Registered by hand; slow window output; PPSSPP menus draw correctly, games not yet checked. Speed: about 3.4 Gpixels/s fill, a tiny job costs 0.07 ms |
 | HDMI sound | Works on the one monitor tried |
 | Fan, temperatures, watchdog, RP1 PWM/ADC/I2S | Drivers written; fan curve and PerfMon readings work; the rest are basic |
 | Hardware H.265 decode | Works through our own Media Foundation decoder; Microsoft Store apps can't use it yet |
