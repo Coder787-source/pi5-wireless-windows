@@ -142,6 +142,31 @@ static void slab_free(Slab *s)
     free(s);
 }
 
+static int run_packet(VC7_CMD_PACKET *pkt, const char *what);
+static int enabled(const char *name);
+
+/* PI5_MESA_SELFTEST=1: fills memory with the GPU and checks what the CPU sees. */
+static void selftest(void)
+{
+    Slab *s = slab_new(16);
+    if (!s) { fprintf(stderr, "pi5 selftest: no memory\n"); return; }
+    memset(s->user, 0xEE, 65536);
+    VC7_CMD_PACKET p = {0};
+    p.Opcode = Vc7CmdFill32; p.u.Fill32.DstGpuVa = s->gpu + 0x1000; p.u.Fill32.ByteCount = 4096; p.u.Fill32.FillPattern = 0x12345678;
+    int r = run_packet(&p, "selftest fill");
+    uint32_t seen = *(volatile uint32_t *)(s->user + 0x1000), before = *(volatile uint32_t *)s->user;
+    fprintf(stderr, "pi5 selftest: fill result %d, word at +0x1000 = %08x (want 12345678), word at +0 = %08x (want eeeeeeee)\n", r, seen, before);
+    D3DKMT_UNLOCK2 ul = {0}; ul.hDevice = device; ul.hAllocation = s->alloc; kUnlock2(&ul);
+    D3DKMT_LOCK2 lk = {0}; lk.hDevice = device; lk.hAllocation = s->alloc;
+    NTSTATUS st = kLock2(&lk);
+    if (st >= 0 && lk.pData) {
+        fprintf(stderr, "pi5 selftest: after unlock and lock, word at +0x1000 = %08x (pointer %s)\n",
+                *(volatile uint32_t *)((uint8_t *)lk.pData + 0x1000), lk.pData == s->user ? "unchanged" : "changed");
+        s->user = lk.pData;
+    }
+    slab_free(s);
+}
+
 int pi5_drm_open(void)
 {
     if (opened) return opened;
@@ -190,6 +215,7 @@ int pi5_drm_open(void)
     command_slab = slab_new(16);
     if (!command_slab) return -1;
     opened = 1;
+    if (enabled("PI5_MESA_SELFTEST")) selftest();
     return 1;
 }
 
@@ -304,6 +330,18 @@ static int run_packet(VC7_CMD_PACKET *pkt, const char *what)
     memcpy(command_slab->user + sizeof(hdr), pkt, sizeof(*pkt));
     __asm__ volatile("dsb sy" ::: "memory");
     ++submits;
+    if (enabled("PI5_MESA_TRACE")) {
+        if (pkt->Opcode == Vc7CmdClSubmit)
+            fprintf(stderr, "pi5: %s #%u bcl %llx-%llx rcl %llx-%llx qma %llx/%u qts %x/%u\n", what, submits,
+                    pkt->u.Cl.BclStartVa, pkt->u.Cl.BclEndVa, pkt->u.Cl.RclStartVa, pkt->u.Cl.RclEndVa,
+                    pkt->u.Cl.QmaVa, pkt->u.Cl.QmsBytes, pkt->u.Cl.QtsVa, pkt->u.Cl.QtsBytes);
+        else if (pkt->Opcode == Vc7CmdTfuBlit)
+            fprintf(stderr, "pi5: %s #%u src %llx dst %llx %ux%u pitch %u/%u icfg %x ioc %x\n", what, submits,
+                    pkt->u.TfuBlit.SrcGpuVa, pkt->u.TfuBlit.DstGpuVa, pkt->u.TfuBlit.WidthPx, pkt->u.TfuBlit.HeightPx,
+                    pkt->u.TfuBlit.SrcPitchBytes, pkt->u.TfuBlit.DstPitchBytes, pkt->u.TfuBlit.IcfgFormat, pkt->u.TfuBlit.IocFormat);
+        else
+            fprintf(stderr, "pi5: %s #%u opcode %u\n", what, submits, pkt->Opcode);
+    }
     D3DKMT_SUBMITCOMMAND sc = {0};
     sc.Commands = command_slab->gpu; sc.CommandLength = hdr.TotalBytes;
     sc.BroadcastContextCount = 1; sc.BroadcastContext[0] = context;
