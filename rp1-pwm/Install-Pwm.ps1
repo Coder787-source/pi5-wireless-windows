@@ -34,7 +34,7 @@ public static class DevInstall {
       if (!SetupDiOpenDeviceInfo(set, instance, IntPtr.Zero, 0, ref d)) return "OpenDeviceInfo " + Marshal.GetLastWin32Error();
       var p = new SP_DEVINSTALL_PARAMS(); p.cbSize = Marshal.SizeOf(p);
       if (!SetupDiGetDeviceInstallParams(set, ref d, ref p)) return "GetInstallParams " + Marshal.GetLastWin32Error();
-      p.Flags |= 0x00000100; /* DI_ENUMSINGLEINF */ p.DriverPath = inf;
+      p.Flags |= 0x00010000; /* DI_ENUMSINGLEINF */ p.DriverPath = inf;
       if (!SetupDiSetDeviceInstallParams(set, ref d, ref p)) return "SetInstallParams " + Marshal.GetLastWin32Error();
       if (!SetupDiBuildDriverInfoList(set, ref d, 2)) return "BuildDriverInfoList " + Marshal.GetLastWin32Error();
       var i = new SP_DRVINFO_DATA(); i.cbSize = Marshal.SizeOf(i);
