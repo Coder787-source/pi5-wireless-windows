@@ -1,0 +1,76 @@
+diff --git a/bcm2712-uart/driver.c b/bcm2712-uart/driver.c
+index 5e53889..c29f00b 100644
+--- a/bcm2712-uart/driver.c
++++ b/bcm2712-uart/driver.c
+@@ -1,4 +1,5 @@
+ // SPDX-License-Identifier: BSD-2-Clause-Patent
++#define RESHUB_USE_HELPER_ROUTINES
+ #include "hardware.h"
+ #include <acpiioct.h>
+ #include <reshub.h>
+@@ -165,6 +166,40 @@ NTSTATUS UartPrepare(WDFDEVICE Device, WDFCMRESLIST Raw, WDFCMRESLIST Translated
+         WDF_NO_OBJECT_ATTRIBUTES, &c->Key);
+     if (!NT_SUCCESS(status)) { MmUnmapIoSpace(c->Registers, 0x20); c->Registers = NULL; return status; }
+     UartStage(c, 80);
++    // The pin-mux (function config) connections only take effect when something opens them:
++    // the GPIO driver applies the alternate function while a handle is open. Without this the
++    // UART pins stay plain GPIOs after a cold boot (firmware leaves them that way).
++    c->PinsOpened = 0; c->PinsStatus = STATUS_SUCCESS;
++    for (i = 0; i < WdfCmResourceListGetCount(Translated) && c->PinsOpened < RTL_NUMBER_OF(c->Pins); ++i) {
++        PCM_PARTIAL_RESOURCE_DESCRIPTOR r = WdfCmResourceListGetDescriptor(Translated, i);
++        WCHAR path[RESOURCE_HUB_PATH_SIZE / sizeof(WCHAR)];
++        UNICODE_STRING pinName;
++        WDF_OBJECT_ATTRIBUTES attributes;
++        WDF_IO_TARGET_OPEN_PARAMS open;
++        WDFIOTARGET target = NULL;
++        if (!r || r->Type != CmResourceTypeConnection ||
++            r->u.Connection.Class != CM_RESOURCE_CONNECTION_CLASS_FUNCTION_CONFIG ||
++            r->u.Connection.Type != CM_RESOURCE_CONNECTION_TYPE_FUNCTION_CONFIG) continue;
++        RtlInitEmptyUnicodeString(&pinName, path, sizeof(path));
++        status = RESOURCE_HUB_CREATE_PATH_FROM_ID(&pinName, r->u.Connection.IdLowPart, r->u.Connection.IdHighPart);
++        if (NT_SUCCESS(status)) {
++            WDF_OBJECT_ATTRIBUTES_INIT(&attributes); attributes.ParentObject = Device;
++            status = WdfIoTargetCreate(Device, &attributes, &target);
++        }
++        if (NT_SUCCESS(status)) {
++            WDF_IO_TARGET_OPEN_PARAMS_INIT_OPEN_BY_NAME(&open, &pinName, GENERIC_READ | GENERIC_WRITE);
++            status = WdfIoTargetOpen(target, &open);
++            if (!NT_SUCCESS(status)) { WdfObjectDelete(target); target = NULL; }
++        }
++        if (target) c->Pins[c->PinsOpened++] = target; else c->PinsStatus = (ULONG)status;
++    }
++    {
++        DECLARE_CONST_UNICODE_STRING(openedName, L"PinMuxOpened");
++        DECLARE_CONST_UNICODE_STRING(statusName, L"PinMuxStatus");
++        (void)WdfRegistryAssignULong(c->Key, &openedName, c->PinsOpened);
++        (void)WdfRegistryAssignULong(c->Key, &statusName, c->PinsStatus);
++    }
++    UartStage(c, 85);
+     return STATUS_SUCCESS;
+ }
+ _Use_decl_annotations_
+@@ -173,6 +208,11 @@ NTSTATUS UartRelease(WDFDEVICE Device, WDFCMRESLIST Translated)
+     UART_CONTEXT *c = UartContext(Device);
+     UNREFERENCED_PARAMETER(Translated);
+     (void)WdfTimerStop(c->Telemetry, TRUE);
++    while (c->PinsOpened) {
++        WDFIOTARGET target = c->Pins[--c->PinsOpened];
++        c->Pins[c->PinsOpened] = NULL;
++        WdfIoTargetClose(target); WdfObjectDelete(target);
++    }
+     if (c->Key) { WdfRegistryClose(c->Key); c->Key = NULL; }
+     if (c->Registers) { MmUnmapIoSpace(c->Registers, 0x20); c->Registers = NULL; }
+     return STATUS_SUCCESS;
+diff --git a/bcm2712-uart/hardware.h b/bcm2712-uart/hardware.h
+index 6fa27e8..d409ab6 100644
+--- a/bcm2712-uart/hardware.h
++++ b/bcm2712-uart/hardware.h
+@@ -33,6 +33,8 @@ typedef struct {
+     WDFINTERRUPT Interrupt;
+     WDFTIMER QuirkTimer, Telemetry;
+     WDFKEY Key;
++    WDFIOTARGET Pins[4]; // Opened function-config (pin mux) connections.
++    ULONG PinsOpened, PinsStatus;
+     SERCX2PIORECEIVE Receive;
+     SERCX2PIOTRANSMIT Transmit;
+     PUCHAR Registers;

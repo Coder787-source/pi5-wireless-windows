@@ -1,0 +1,39 @@
+# Bluetooth UART driver that opens its pin-mux connections, so the UART pins are really switched
+# to the UART function after a cold boot. Built inside damian5466's driver tree.
+name: Build Bluetooth UART pin-mux driver
+on:
+  workflow_dispatch:
+  push:
+    branches: [main, wifi-fix]
+    paths: ["bt-uart/**", ".github/workflows/bt-uart.yml"]
+permissions:
+  contents: read
+env:
+  DRIVERS_COMMIT: bbafe94
+jobs:
+  uart:
+    runs-on: windows-2022
+    defaults: { run: { shell: powershell } }
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build
+        run: |
+          git clone -q -c core.autocrlf=false https://github.com/damian5466/rpi5-windows-drivers.git upstream
+          if ($LASTEXITCODE) { throw 'clone failed' }
+          git -C upstream checkout -q $env:DRIVERS_COMMIT
+          if ($LASTEXITCODE) { throw 'checkout failed' }
+          git -C upstream apply --verbose --ignore-whitespace "$env:GITHUB_WORKSPACE\bt-uart\uart-pinmux.patch"
+          if ($LASTEXITCODE) { throw 'pin-mux patch failed' }
+          (Get-Content upstream\bcm2712-uart\pi5bcmuart.inf) -replace 'DriverVer=.*','DriverVer=12/29/2026,0.1.0.9' | Set-Content upstream\bcm2712-uart\pi5bcmuart.inf
+          $cert = New-SelfSignedCertificate -Type CodeSigningCert -Subject 'CN=Pi 5 UART test build' `
+            -CertStoreLocation Cert:\CurrentUser\My -HashAlgorithm SHA256 -NotAfter (Get-Date).AddYears(5)
+          .\upstream\build.ps1 -Driver bcm2712-uart -Output "$env:GITHUB_WORKSPACE\out" -CertificateThumbprint $cert.Thumbprint
+          Export-Certificate -Cert $cert -FilePath .\out\pi5-uart-test.cer | Out-Null
+          Remove-Item "Cert:\CurrentUser\My\$($cert.Thumbprint)" -DeleteKey
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pi5-uart-pinmux
+          if-no-files-found: error
+          path: |
+            out
+            !out/.work
