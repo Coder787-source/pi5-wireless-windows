@@ -1,0 +1,38 @@
+# Bluetooth transport with a byte-level trace of the start-up exchange (diagnosis build).
+name: Build Bluetooth trace driver
+on:
+  workflow_dispatch:
+  push:
+    branches: [main, wifi-fix]
+    paths: ["bluetooth/**", ".github/workflows/bt-trace.yml"]
+permissions:
+  contents: read
+env:
+  DRIVERS_COMMIT: bbafe94
+jobs:
+  bluetooth:
+    runs-on: windows-2022
+    defaults: { run: { shell: powershell } }
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build
+        run: |
+          git clone -q -c core.autocrlf=false https://github.com/damian5466/rpi5-windows-drivers.git upstream
+          if ($LASTEXITCODE) { throw 'clone failed' }
+          git -C upstream checkout -q $env:DRIVERS_COMMIT
+          if ($LASTEXITCODE) { throw 'checkout failed' }
+          git -C upstream apply --verbose --ignore-whitespace "$env:GITHUB_WORKSPACE\bluetooth\bt-trace.patch"
+          if ($LASTEXITCODE) { throw 'trace patch failed' }
+          (Get-Content upstream\cyw-bluetooth\pi5bluetooth.inf) -replace 'DriverVer=.*','DriverVer=12/29/2026,0.1.0.30' | Set-Content upstream\cyw-bluetooth\pi5bluetooth.inf
+          $cert = New-SelfSignedCertificate -Type CodeSigningCert -Subject 'CN=Pi 5 Bluetooth test build' `
+            -CertStoreLocation Cert:\CurrentUser\My -HashAlgorithm SHA256 -NotAfter (Get-Date).AddYears(5)
+          .\upstream\build.ps1 -Driver cyw-bluetooth -Output "$env:GITHUB_WORKSPACE\out" -CertificateThumbprint $cert.Thumbprint
+          Export-Certificate -Cert $cert -FilePath .\out\pi5-bluetooth-test.cer | Out-Null
+          Remove-Item "Cert:\CurrentUser\My\$($cert.Thumbprint)" -DeleteKey
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pi5-bluetooth-trace
+          if-no-files-found: error
+          path: |
+            out
+            !out/.work

@@ -1,0 +1,76 @@
+diff --git a/cyw-bluetooth/device.c b/cyw-bluetooth/device.c
+index b542963..822834d 100644
+--- a/cyw-bluetooth/device.c
++++ b/cyw-bluetooth/device.c
+@@ -16,6 +16,18 @@ static VOID BtDelay(ULONG Milliseconds)
+     delay.QuadPart = -10000LL * Milliseconds;
+     (void)KeDelayExecutionThread(KernelMode, FALSE, &delay);
+ }
++/* Trace of the most recent exchange, written to the device key for diagnosis. */
++static ULONG g_Trace[8];   /* 0 step, 1 status, 2 transferred, 3 offset, 4 opcode, 5 bytes received, 6 type byte, 7 reserved */
++static UCHAR g_Rx[32];     /* last 32 bytes received */
++static VOID BtRxNote(const UCHAR *data, ULONG length)
++{
++    ULONG i;
++    for (i = 0; i < length; ++i) {
++        RtlMoveMemory(g_Rx, g_Rx + 1, sizeof(g_Rx) - 1);
++        g_Rx[sizeof(g_Rx) - 1] = data[i];
++        g_Trace[5]++;
++    }
++}
+ VOID BtCheckpoint(PFDO_EXTENSION c, ULONG Stage, NTSTATUS Status)
+ {
+     WDFKEY key;
+@@ -27,6 +39,13 @@ VOID BtCheckpoint(PFDO_EXTENSION c, ULONG Stage, NTSTATUS Status)
+     if (NT_SUCCESS(WdfDeviceOpenRegistryKey(c->WdfDevice, PLUGPLAY_REGKEY_DEVICE,
+         KEY_SET_VALUE, WDF_NO_OBJECT_ATTRIBUTES, &key))) {
+         (void)WdfRegistryAssignValue(key, &name, REG_BINARY, sizeof(data), data);
++        {
++            UCHAR trace[sizeof(g_Trace) + sizeof(g_Rx)];
++            DECLARE_CONST_UNICODE_STRING(traceName, L"BluetoothTrace");
++            RtlCopyMemory(trace, g_Trace, sizeof(g_Trace));
++            RtlCopyMemory(trace + sizeof(g_Trace), g_Rx, sizeof(g_Rx));
++            (void)WdfRegistryAssignValue(key, &traceName, REG_BINARY, sizeof(trace), trace);
++        }
+         WdfRegistryClose(key);
+     }
+     DoTrace(LEVEL_INFO, TFLAG_IO, ("Stage %lu status %!STATUS! firmware commands %lu",
+@@ -60,8 +79,9 @@ static NTSTATUS BtTransfer(WDFIOTARGET Target, BOOLEAN Write, PUCHAR Buffer, ULO
+             WdfIoTargetSendReadSynchronously(Target, NULL, &memory, NULL, &options, &transferred);
+         DoTrace(LEVEL_VERBOSE, TFLAG_IO, ("Transfer write %u length %lu offset %lu returned %Iu status %!STATUS!",
+             Write, Length, offset, transferred, status));
+-        if (!NT_SUCCESS(status)) return status;
+-        if (!transferred || transferred > Length - offset) return STATUS_DEVICE_PROTOCOL_ERROR;
++        if (!NT_SUCCESS(status)) { g_Trace[0] = Write ? 1 : 2; g_Trace[1] = (ULONG)status; g_Trace[2] = (ULONG)transferred; g_Trace[3] = offset; return status; }
++        if (!transferred || transferred > Length - offset) { g_Trace[0] = Write ? 3 : 4; g_Trace[1] = (ULONG)STATUS_DEVICE_PROTOCOL_ERROR; g_Trace[2] = (ULONG)transferred; g_Trace[3] = offset; return STATUS_DEVICE_PROTOCOL_ERROR; }
++        if (!Write) BtRxNote(Buffer + offset, (ULONG)transferred);
+         offset += (ULONG)transferred;
+     }
+     return STATUS_SUCCESS;
+@@ -75,13 +95,16 @@ static NTSTATUS BtCommand(WDFIOTARGET Target, const UCHAR *Command, ULONG Length
+     NTSTATUS status;
+     if (Length < 3 || Length > 258 || Length != (ULONG)Command[2] + 3)
+         return STATUS_INVALID_PARAMETER;
++    g_Trace[0] = 0; g_Trace[1] = 0; g_Trace[2] = 0; g_Trace[3] = 0; g_Trace[4] = Command[0] | ((ULONG)Command[1] << 8); g_Trace[5] = 0; g_Trace[6] = 0xffff;
++    RtlZeroMemory(g_Rx, sizeof(g_Rx));
+     packet[0] = 1; RtlCopyMemory(packet + 1, Command, Length);
+     DoTrace(LEVEL_INFO, TFLAG_IO, ("HCI command %02x%02x length %lu", Command[1], Command[0], Length));
+     status = BtTransfer(Target, TRUE, packet, Length + 1);
+     if (!NT_SUCCESS(status)) return status;
+     status = BtTransfer(Target, FALSE, &type, 1);
+     if (!NT_SUCCESS(status)) return status;
+-    if (type != 4) return STATUS_DEVICE_PROTOCOL_ERROR;
++    g_Trace[6] = type;
++    if (type != 4) { g_Trace[0] = 5; g_Trace[1] = (ULONG)STATUS_DEVICE_PROTOCOL_ERROR; return STATUS_DEVICE_PROTOCOL_ERROR; }
+     status = BtTransfer(Target, FALSE, Event, 2);
+     if (!NT_SUCCESS(status)) return status;
+     status = BtTransfer(Target, FALSE, Event + 2, Event[1]);
+@@ -92,7 +115,7 @@ static NTSTATUS BtCommand(WDFIOTARGET Target, const UCHAR *Command, ULONG Length
+         Event[1] >= 3 ? Event[4] : 0, Event[1] >= 2 ? Event[3] : 0,
+         Event[1] >= 4 ? Event[5] : 0));
+     if (Event[0] != 0x0e || Event[1] < 4 || Event[3] != Command[0] ||
+-        Event[4] != Command[1] || Event[5]) return STATUS_DEVICE_PROTOCOL_ERROR;
++        Event[4] != Command[1] || Event[5]) { g_Trace[0] = 6; g_Trace[1] = (ULONG)STATUS_DEVICE_PROTOCOL_ERROR; return STATUS_DEVICE_PROTOCOL_ERROR; }
+     return STATUS_SUCCESS;
+ }
+ static NTSTATUS BtIdentity(PFDO_EXTENSION c)
