@@ -23,8 +23,32 @@ static int pick_memory(VkPhysicalDeviceMemoryProperties *mp, uint32_t bits, VkMe
     return -1;
 }
 
+
+/* On a crash, print where: module name and offset for each frame, to be looked up in the .pdb. */
+static LONG WINAPI crash(EXCEPTION_POINTERS *e)
+{
+    void *frames[24];
+    printf("CRASH code 0x%08lx at %p\n", e->ExceptionRecord->ExceptionCode, e->ExceptionRecord->ExceptionAddress);
+    if (e->ExceptionRecord->NumberParameters >= 2)
+        printf("  access type %llu address %p\n", (unsigned long long)e->ExceptionRecord->ExceptionInformation[0], (void *)e->ExceptionRecord->ExceptionInformation[1]);
+    USHORT n = RtlCaptureStackBackTrace(0, 24, frames, NULL);
+    for (USHORT i = 0; i < n; ++i) {
+        HMODULE m = NULL; char name[260] = "?";
+        if (GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, frames[i], &m))
+            GetModuleFileNameA(m, name, sizeof(name));
+        printf("  frame %u: %s + 0x%llx\n", i, name, (unsigned long long)((char *)frames[i] - (char *)m));
+    }
+    printf("  fault frame: pc %p\n", (void *)e->ContextRecord->Pc);
+    HMODULE m = NULL; char name[260] = "?";
+    if (GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, (void *)e->ContextRecord->Pc, &m))
+        GetModuleFileNameA(m, name, sizeof(name));
+    printf("  fault: %s + 0x%llx   lr %p\n", name, (unsigned long long)((char *)e->ContextRecord->Pc - (char *)m), (void *)e->ContextRecord->Lr);
+    return EXCEPTION_CONTINUE_SEARCH;
+}
+
 int main(void)
 {
+    AddVectoredExceptionHandler(1, crash);
     setvbuf(stdout, NULL, _IONBF, 0);
     HMODULE lib = LoadLibraryA("vulkan-1.dll");
     gipa = (PFN_vkGetInstanceProcAddr)GetProcAddress(lib, "vkGetInstanceProcAddr");
