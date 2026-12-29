@@ -16,8 +16,19 @@
 #define CS_AINSEL_SHIFT 12
 #define CS_AINSEL_MASK (7u << 12)
 
+/* RP1 clocks_main block, 0x18000 into the 4 MiB RP1 window (the same block the
+ * clock service maps). Derived from the ADC's own address and checked in
+ * AdcPrepare. Layout and sequence follow RasPutWin's clock driver. */
+#define CLK_BLOCK_OFFSET 0x18000u
+#define CLK_MAP_SIZE 0x200u
+#define CLK_ADC_CTRL 0x144u
+#define CLK_ADC_DIV 0x148u
+#define CLK_ENABLE (1u << 11)
+#define CLK_AUXSRC_MASK 0x3e0u
+
 typedef struct DEVICE_CONTEXT {
     PUCHAR registers;
+    PUCHAR clocks;
     WDFWAITLOCK lock;
     BOOLEAN running;
 } DEVICE_CONTEXT;
@@ -44,6 +55,32 @@ static void Diagnostic(WDFDEVICE device, PCWSTR name, ULONG value)
 }
 static ULONG Reg(DEVICE_CONTEXT *c, ULONG o) { return READ_REGISTER_ULONG((PULONG)(c->registers + o)); }
 static void SetReg(DEVICE_CONTEXT *c, ULONG o, ULONG v) { WRITE_REGISTER_ULONG((PULONG)(c->registers + o), v); }
+
+static BOOLEAN ClockOn(DEVICE_CONTEXT *c)
+{
+    return c->clocks &&
+        (READ_REGISTER_ULONG((PULONG)(c->clocks + CLK_ADC_CTRL)) & CLK_ENABLE) != 0;
+}
+
+/* Turn the ADC clock on (aux source 0, divide by 1) before anything touches
+ * the ADC block: reading an unclocked RP1 block froze the board. */
+static NTSTATUS EnableClock(DEVICE_CONTEXT *c)
+{
+    ULONG ctrl, i;
+    PULONG ctrlReg = (PULONG)(c->clocks + CLK_ADC_CTRL), divReg = (PULONG)(c->clocks + CLK_ADC_DIV);
+    ctrl = READ_REGISTER_ULONG(ctrlReg);
+    if (ctrl == 0xffffffffu) return STATUS_DEVICE_NOT_READY;
+    if (!((ctrl & CLK_ENABLE) && (ctrl & CLK_AUXSRC_MASK) == 0 && READ_REGISTER_ULONG(divReg) == 1)) {
+        if (ctrl & CLK_ENABLE) { WRITE_REGISTER_ULONG(ctrlReg, ctrl & ~CLK_ENABLE); KeStallExecutionProcessor(2); ctrl &= ~CLK_ENABLE; }
+        WRITE_REGISTER_ULONG(divReg, 1);
+        WRITE_REGISTER_ULONG(ctrlReg, (ctrl & ~CLK_AUXSRC_MASK) | CLK_ENABLE);
+    }
+    for (i = 0; i < 100; ++i) {
+        if (READ_REGISTER_ULONG(ctrlReg) & CLK_ENABLE) return STATUS_SUCCESS;
+        KeStallExecutionProcessor(10);
+    }
+    return STATUS_IO_TIMEOUT;
+}
 
 /* One conversion. The ADC is enabled only for its duration. */
 static NTSTATUS Convert(DEVICE_CONTEXT *c, ULONG channel, ULONG *raw, ULONG *cs)
@@ -129,6 +166,12 @@ NTSTATUS AdcPrepare(WDFDEVICE device, WDFCMRESLIST raw, WDFCMRESLIST translated)
         return STATUS_DEVICE_CONFIGURATION_ERROR;
     ctx->registers = MmMapIoSpaceEx(memory->u.Memory.Start, ADC_MMIO_SIZE, PAGE_READWRITE | PAGE_NOCACHE);
     if (!ctx->registers) return STATUS_INSUFFICIENT_RESOURCES;
+    {
+        PHYSICAL_ADDRESS clk;
+        clk.QuadPart = (memory->u.Memory.Start.QuadPart & ~0x3fffffLL) + CLK_BLOCK_OFFSET;
+        ctx->clocks = MmMapIoSpaceEx(clk, CLK_MAP_SIZE, PAGE_READWRITE | PAGE_NOCACHE);
+        if (!ctx->clocks) return STATUS_INSUFFICIENT_RESOURCES;
+    }
     Diagnostic(device, L"DiagStage", 40);
     return STATUS_SUCCESS;
 }
@@ -141,6 +184,7 @@ NTSTATUS AdcRelease(WDFDEVICE device, WDFCMRESLIST translated)
     (void)WdfWaitLockAcquire(ctx->lock, NULL);
     ctx->running = FALSE;
     if (ctx->registers) { MmUnmapIoSpace(ctx->registers, ADC_MMIO_SIZE); ctx->registers = NULL; }
+    if (ctx->clocks) { MmUnmapIoSpace(ctx->clocks, CLK_MAP_SIZE); ctx->clocks = NULL; }
     WdfWaitLockRelease(ctx->lock);
     return STATUS_SUCCESS;
 }
@@ -149,21 +193,18 @@ _Use_decl_annotations_
 NTSTATUS AdcD0Entry(WDFDEVICE device, WDF_POWER_DEVICE_STATE previous)
 {
     DEVICE_CONTEXT *ctx = DeviceContext(device);
-    ULONG cs, raw = 0, convCs = 0;
     NTSTATUS status;
     UNREFERENCED_PARAMETER(previous);
     (void)WdfWaitLockAcquire(ctx->lock, NULL);
-    cs = Reg(ctx, ADC_CS);
-    Diagnostic(device, L"DiagCs", cs);
-    if (cs == 0xffffffffu) { WdfWaitLockRelease(ctx->lock); return STATUS_DEVICE_NOT_READY; }
-    status = Convert(ctx, ADC_CHANNEL_TEMPERATURE, &raw, &convCs);
-    Diagnostic(device, L"DiagTempRaw", raw);
-    Diagnostic(device, L"DiagTempCs", convCs);
-    Diagnostic(device, L"DiagStatus", (ULONG)status);
-    ctx->running = TRUE; /* keep the device usable even if the first read failed */
+    status = ctx->clocks ? EnableClock(ctx) : STATUS_DEVICE_NOT_READY;
+    Diagnostic(device, L"DiagClockStatus", (ULONG)status);
+    if (ctx->clocks) Diagnostic(device, L"DiagClockCtrl", READ_REGISTER_ULONG((PULONG)(ctx->clocks + CLK_ADC_CTRL)));
+    /* The ADC block itself is not touched here; reads happen only on request,
+     * and only while the clock is confirmed on. */
+    ctx->running = NT_SUCCESS(status);
     Diagnostic(device, L"DiagStage", 50);
     WdfWaitLockRelease(ctx->lock);
-    return STATUS_SUCCESS;
+    return NT_SUCCESS(status) ? STATUS_SUCCESS : status;
 }
 
 _Use_decl_annotations_
@@ -198,7 +239,7 @@ VOID AdcControl(WDFQUEUE queue, WDFREQUEST request, size_t outputLength,
             ADC_READ out = *r;
             ULONG raw = 0, cs = 0;
             (void)WdfWaitLockAcquire(ctx->lock, NULL);
-            status = ctx->running ? Convert(ctx, out.channel, &raw, &cs) : STATUS_DEVICE_NOT_READY;
+            status = (ctx->running && ClockOn(ctx)) ? Convert(ctx, out.channel, &raw, &cs) : STATUS_DEVICE_NOT_READY;
             WdfWaitLockRelease(ctx->lock);
             out.raw = raw; out.cs = cs; out.status = (ULONG)status;
             out.millivolts = (raw * 3300u + 2048u) / 4095u;
