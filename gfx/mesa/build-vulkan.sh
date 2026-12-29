@@ -34,6 +34,11 @@ if [ ! -d "$work/src" ]; then
     # The render "fd" is a fake handle (1); closing it would close stdout, or abort in programs without one.
     sed -i 's|^   close(device->render_fd);$|   /* fake fd on Windows: nothing to close */|' "$work/src/src/broadcom/vulkan/v3dv_device.c"
     ! grep -q '^   close(device->render_fd);' "$work/src/src/broadcom/vulkan/v3dv_device.c"
+    # V3D's only multisample mode (4x) uses a rotated grid at (0.375,0.125) (0.875,0.375) (0.125,0.625) (0.625,0.875),
+    # which are exactly Vulkan's standard sample locations. v3dv leaves the flag false, and ANGLE (Chrome/Edge) then
+    # refuses OpenGL ES 3.0, so report the true value.
+    sed -i 's|^      .standardSampleLocations                  = false,$|      .standardSampleLocations                  = true,|' "$work/src/src/broadcom/vulkan/v3dv_device.c"
+    grep -q '^      .standardSampleLocations                  = true,$' "$work/src/src/broadcom/vulkan/v3dv_device.c"
     git clone -q --depth 1 --branch v1.619.1 https://github.com/microsoft/DirectX-Headers.git "$work/src/subprojects/DirectX-Headers-1.0"
     git clone -q --depth 1 --branch v1.3.1 https://github.com/madler/zlib.git "$work/zlib"
 fi
