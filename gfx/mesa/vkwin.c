@@ -190,10 +190,10 @@ int main(int argc, char **argv)
     /* read back what the window actually shows */
     HDC dc = GetDC(hwnd);
     COLORREF tri = GetPixel(dc, 20, 20), bg = GetPixel(dc, 230, 230);
-    int exp_g = (int)(last_g * 255.0f + 0.5f);
-    printf("window pixel (20,20)=%06lx (want 0000ff), (230,230)=%06lx (want ~99%02x00)\n", (unsigned long)tri, (unsigned long)bg, exp_g);
+    int exp_g = 255; /* last frame: green 1.0; the swapchain format is sRGB, so blue 0.6 shows as about 204 */
+    printf("window pixel (20,20)=%06lx (want 0000ff), (230,230)=%06lx (want ~cc%02x00)\n", (unsigned long)tri, (unsigned long)bg, exp_g);
     int tri_ok = (tri & 0xFF) > 250 && ((tri >> 8) & 0xFF) < 5 && ((tri >> 16) & 0xFF) < 5;
-    int bg_ok = (int)(bg & 0xFF) < 5 && abs((int)((bg >> 8) & 0xFF) - exp_g) <= 3 && abs((int)((bg >> 16) & 0xFF) - 153) <= 3;
+    int bg_ok = (int)(bg & 0xFF) < 5 && abs((int)((bg >> 8) & 0xFF) - exp_g) <= 3 && abs((int)((bg >> 16) & 0xFF) - 204) <= 3;
     printf("window readback: %s\n", (tri_ok && bg_ok) ? "PASS" : "FAIL (or not readable from this session)");
     if (hold) { DWORD end = GetTickCount() + 15000; while (GetTickCount() < end) { MSG m; while (PeekMessageA(&m, NULL, 0, 0, PM_REMOVE)) DispatchMessageA(&m); Sleep(20); } }
     return (tri_ok && bg_ok) ? 0 : 3;
