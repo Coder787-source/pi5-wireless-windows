@@ -1,0 +1,10 @@
+--- a/pi5-mailbox/driver.c	2026-12-28 16:59:56.210091064 -0800
++++ b/pi5-mailbox/driver.c	2026-12-28 17:00:01.330398906 -0800
+@@ -615,6 +615,7 @@
+         if (bytes != (tag == 0x38001 ? 8u : 12u)) return FALSE;
+         if (data[0] == 5) return !c->Clocks[1].Owner && !c->Clocks[1].Abandoned;
+         return data[0] == 4 || data[0] == 11 || data[0] == 13 || data[0] == 14 || data[0] == 16;
++    case 0x10003: return bytes == 8; /* read-only board MAC address */
+     case 0x30066: return bytes == 0;
+     default: return FALSE;
+     }
