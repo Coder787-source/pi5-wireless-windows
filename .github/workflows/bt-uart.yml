@@ -25,6 +25,11 @@ jobs:
           git -C upstream apply --verbose --ignore-whitespace "$env:GITHUB_WORKSPACE\bt-uart\uart-pinmux.patch"
           if ($LASTEXITCODE) { throw 'pin-mux patch failed' }
           (Get-Content upstream\bcm2712-uart\pi5bcmuart.inf) -replace 'DriverVer=.*','DriverVer=12/29/2026,0.1.0.9' | Set-Content upstream\bcm2712-uart\pi5bcmuart.inf
+          $b = Get-Content upstream\build.ps1 -Raw
+          $line = "if (`$name -eq 'pi5-mailbox') { `$libraries += ' oprghdlr.lib' }"
+          if ($b.IndexOf($line) -lt 0) { throw 'build.ps1 anchor not found' }
+          $b = $b.Replace($line, $line + "`n    if (`$name -eq 'bcm2712-uart') { `$libraries += ' ntstrsafe.lib' }")
+          Set-Content upstream\build.ps1 $b -NoNewline
           $cert = New-SelfSignedCertificate -Type CodeSigningCert -Subject 'CN=Pi 5 UART test build' `
             -CertStoreLocation Cert:\CurrentUser\My -HashAlgorithm SHA256 -NotAfter (Get-Date).AddYears(5)
           .\upstream\build.ps1 -Driver bcm2712-uart -Output "$env:GITHUB_WORKSPACE\out" -CertificateThumbprint $cert.Thumbprint
