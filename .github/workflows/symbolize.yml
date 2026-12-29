@@ -1,0 +1,27 @@
+# Turns crash offsets from a test run into source lines, using the .pdb of a Vulkan build.
+# The request is the file symbolize-request.txt: the first line is the mesa-vulkan run id,
+# the second line the hex offsets into libvulkan_broadcom.dll.
+name: Symbolize Vulkan crash offsets
+on:
+  push:
+    branches: [wifi-fix]
+    paths: ["symbolize-request.txt", ".github/workflows/symbolize.yml"]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  symbolize:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Look up
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          run_id=$(sed -n 1p symbolize-request.txt)
+          offsets=$(sed -n 2p symbolize-request.txt)
+          gh run download "$run_id" -R "$GITHUB_REPOSITORY" -n pi5-vulkan -D art
+          for off in $offsets; do
+            echo "== $off"
+            llvm-symbolizer --use-native-pdb-reader --obj=art/libvulkan_broadcom.dll --pdb=art/libvulkan_broadcom.pdb --inlining "$off" | head -12 || true
+          done
