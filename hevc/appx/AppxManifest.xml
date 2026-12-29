@@ -42,7 +42,4 @@
       <uap:VisualElements AppListEntry="none" DisplayName="Pi 5 HEVC hardware decoder" Square150x150Logo="Assets\Logo150.png" Square44x44Logo="Assets\Logo44.png" Description="H.265 decoding on the Raspberry Pi 5's video hardware" BackgroundColor="#0078D7" />
     </Application>
   </Applications>
-  <Capabilities>
-    <wincap:Capability Name="inProcessMediaExtension" />
-  </Capabilities>
 </Package>
