@@ -176,11 +176,20 @@ int main(int argc, char **argv)
         IMFMediaType *type = nullptr;
         Check(MFCreateMediaType(&type), "type");
         type->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Video);
-        type->SetGUID(MF_MT_SUBTYPE, MFVideoFormat_NV12);
-        Check(reader->SetCurrentMediaType(video, nullptr, type), "ask for NV12");
+        /* The clip's own depth decides: ask for P010 first, which only a 10-bit clip can give. */
+        type->SetGUID(MF_MT_SUBTYPE, MFVideoFormat_P010);
+        if (FAILED(reader->SetCurrentMediaType(video, nullptr, type))) {
+            type->SetGUID(MF_MT_SUBTYPE, MFVideoFormat_NV12);
+            Check(reader->SetCurrentMediaType(video, nullptr, type), "ask for NV12");
+        }
         type->Release();
         Check(reader->GetCurrentMediaType(video, &type), "current type");
         Size(type, &w, &h);
+        {
+            GUID got = {};
+            type->GetGUID(MF_MT_SUBTYPE, &got);
+            deep = got == MFVideoFormat_P010;
+        }
         type->Release();
         IMFSourceReaderEx *ex = nullptr;
         if (SUCCEEDED(reader->QueryInterface(IID_PPV_ARGS(&ex)))) {
