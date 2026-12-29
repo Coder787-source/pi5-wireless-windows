@@ -1,0 +1,42 @@
+# RP1 PWM0 driver, built inside damian5466's driver tree. Signing keys exist only on the runner.
+name: Build RP1 PWM0 driver
+on:
+  workflow_dispatch:
+  push:
+    branches: [main, wifi-fix]
+    paths: ["rp1-pwm/**", ".github/workflows/rp1-pwm.yml"]
+permissions:
+  contents: read
+env:
+  DRIVERS_COMMIT: bbafe94
+jobs:
+  pwm:
+    runs-on: windows-2022
+    defaults: { run: { shell: powershell } }
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build
+        run: |
+          git clone -q -c core.autocrlf=false https://github.com/damian5466/rpi5-windows-drivers.git upstream
+          if ($LASTEXITCODE) { throw 'clone failed' }
+          git -C upstream checkout -q $env:DRIVERS_COMMIT
+          if ($LASTEXITCODE) { throw 'checkout failed' }
+          Copy-Item rp1-pwm upstream\rp1-pwm -Recurse
+          $b = Get-Content upstream\build.ps1 -Raw
+          $b = $b.Replace("'rp1-fan', 'pi5-nvram')]", "'rp1-fan', 'pi5-nvram', 'rp1-pwm')]")
+          $b = $b.Replace("        'rp1-fan' { 'Pi5Fan' }`n", "        'rp1-fan' { 'Pi5Fan' }`n        'rp1-pwm' { 'Pi5Pwm' }`n")
+          $b = $b.Replace("        'rp1-fan' { 'driver.c hardware.c temperature.c' }`n", "        'rp1-fan' { 'driver.c hardware.c temperature.c' }`n        'rp1-pwm' { 'driver.c' }`n")
+          if ($b -notmatch "rp1-pwm' \{ 'Pi5Pwm'" -or $b -notmatch "rp1-pwm' \{ 'driver.c'" -or $b -notmatch "'rp1-pwm'\)\]") { throw 'build.ps1 patch did not apply' }
+          Set-Content upstream\build.ps1 $b -NoNewline
+          $cert = New-SelfSignedCertificate -Type CodeSigningCert -Subject 'CN=Pi 5 PWM test build' `
+            -CertStoreLocation Cert:\CurrentUser\My -HashAlgorithm SHA256 -NotAfter (Get-Date).AddYears(5)
+          .\upstream\build.ps1 -Driver rp1-pwm -Output "$env:GITHUB_WORKSPACE\out" -CertificateThumbprint $cert.Thumbprint
+          Export-Certificate -Cert $cert -FilePath .\out\pi5-pwm-test.cer | Out-Null
+          Remove-Item "Cert:\CurrentUser\My\$($cert.Thumbprint)" -DeleteKey
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pi5-pwm
+          if-no-files-found: error
+          path: |
+            out
+            !out/.work
