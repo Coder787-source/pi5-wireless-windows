@@ -76,7 +76,7 @@ jobs:
           if ($LASTEXITCODE) { throw 'decoder tool did not build' }
           $user = "/external:I$($t.KitInc)\um"
           $cl = @('/nologo','/W3','/WX','/wd4018','/wd4267','/O2','/MT','/D_CRT_SECURE_NO_WARNINGS','/external:anglebrackets','/external:W0',
-            '/Ihevc\user\compat','/Ihevc\user',"/external:I$($t.MsvcRoot)\include",$user,"/external:I$($t.KitInc)\shared","/external:I$($t.KitInc)\ucrt")
+            '/Ihevc\user\compat','/Ihevc\user',"/external:I$($t.MsvcRoot)\include",$user,"/external:I$($t.KitInc)\shared","/external:I$($t.KitInc)\ucrt","/external:I$($t.KitInc)\winrt")
           $lib = @("/LIBPATH:$($t.MsvcRoot)\lib\arm64","/LIBPATH:$($t.KitLib)\um\arm64","/LIBPATH:$($t.KitLib)\ucrt\arm64")
           New-Item mftobj -ItemType Directory -Force | Out-Null
           & $t.ClExe @cl /c /std:c11 /Fomftobj\ hevc\user\h265parse.c hevc\user\h265dec.c hevc\user\cmdgen.c
