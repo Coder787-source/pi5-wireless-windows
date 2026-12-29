@@ -1,16 +1,8 @@
 diff --git a/bcm2712-uart/driver.c b/bcm2712-uart/driver.c
-index 5e53889..dad95f4 100644
+index 5e53889..8d425c1 100644
 --- a/bcm2712-uart/driver.c
 +++ b/bcm2712-uart/driver.c
-@@ -1,5 +1,7 @@
- // SPDX-License-Identifier: BSD-2-Clause-Patent
-+#define RESHUB_USE_HELPER_ROUTINES
- #include "hardware.h"
-+#include <ntstrsafe.h>
- #include <acpiioct.h>
- #include <reshub.h>
- 
-@@ -165,6 +167,40 @@ NTSTATUS UartPrepare(WDFDEVICE Device, WDFCMRESLIST Raw, WDFCMRESLIST Translated
+@@ -165,6 +165,52 @@ NTSTATUS UartPrepare(WDFDEVICE Device, WDFCMRESLIST Raw, WDFCMRESLIST Translated
          WDF_NO_OBJECT_ATTRIBUTES, &c->Key);
      if (!NT_SUCCESS(status)) { MmUnmapIoSpace(c->Registers, 0x20); c->Registers = NULL; return status; }
      UartStage(c, 80);
@@ -20,7 +12,7 @@ index 5e53889..dad95f4 100644
 +    c->PinsOpened = 0; c->PinsStatus = STATUS_SUCCESS;
 +    for (i = 0; i < WdfCmResourceListGetCount(Translated) && c->PinsOpened < RTL_NUMBER_OF(c->Pins); ++i) {
 +        PCM_PARTIAL_RESOURCE_DESCRIPTOR r = WdfCmResourceListGetDescriptor(Translated, i);
-+        WCHAR path[RESOURCE_HUB_PATH_SIZE / sizeof(WCHAR)];
++        WCHAR path[48];
 +        UNICODE_STRING pinName;
 +        WDF_OBJECT_ATTRIBUTES attributes;
 +        WDF_IO_TARGET_OPEN_PARAMS open;
@@ -28,8 +20,20 @@ index 5e53889..dad95f4 100644
 +        if (!r || r->Type != CmResourceTypeConnection ||
 +            r->u.Connection.Class != CM_RESOURCE_CONNECTION_CLASS_FUNCTION_CONFIG ||
 +            r->u.Connection.Type != CM_RESOURCE_CONNECTION_TYPE_FUNCTION_CONFIG) continue;
-+        RtlInitEmptyUnicodeString(&pinName, path, sizeof(path));
-+        status = RESOURCE_HUB_CREATE_PATH_FROM_ID(&pinName, r->u.Connection.IdLowPart, r->u.Connection.IdHighPart);
++        {
++            // \Device\RESOURCE_HUB\<16 lowercase hex digits of high:low>, built by hand so the
++            // build does not need the CRT string helpers.
++            static const WCHAR prefix[] = L"\\Device\\RESOURCE_HUB\\";
++            static const WCHAR digits[] = L"0123456789abcdef";
++            ULONGLONG id = ((ULONGLONG)r->u.Connection.IdHighPart << 32) | r->u.Connection.IdLowPart;
++            ULONG n, length = (ULONG)(sizeof(prefix) / sizeof(WCHAR)) - 1;
++            RtlCopyMemory(path, prefix, length * sizeof(WCHAR));
++            for (n = 0; n < 16; ++n) path[length + n] = digits[(id >> (60 - 4 * n)) & 0xf];
++            path[length + 16] = 0;
++            pinName.Buffer = path; pinName.Length = (USHORT)((length + 16) * sizeof(WCHAR));
++            pinName.MaximumLength = sizeof(path);
++            status = STATUS_SUCCESS;
++        }
 +        if (NT_SUCCESS(status)) {
 +            WDF_OBJECT_ATTRIBUTES_INIT(&attributes); attributes.ParentObject = Device;
 +            status = WdfIoTargetCreate(Device, &attributes, &target);
@@ -51,7 +55,7 @@ index 5e53889..dad95f4 100644
      return STATUS_SUCCESS;
  }
  _Use_decl_annotations_
-@@ -173,6 +209,11 @@ NTSTATUS UartRelease(WDFDEVICE Device, WDFCMRESLIST Translated)
+@@ -173,6 +219,11 @@ NTSTATUS UartRelease(WDFDEVICE Device, WDFCMRESLIST Translated)
      UART_CONTEXT *c = UartContext(Device);
      UNREFERENCED_PARAMETER(Translated);
      (void)WdfTimerStop(c->Telemetry, TRUE);
