@@ -23,7 +23,7 @@ jobs:
           if ($LASTEXITCODE) { throw 'checkout failed' }
           git -C upstream apply --verbose --ignore-whitespace "$env:GITHUB_WORKSPACE\bluetooth\bt-ring.patch"
           if ($LASTEXITCODE) { throw 'no-CTS patch failed' }
-          (Get-Content upstream\cyw-bluetooth\pi5bluetooth.inf) -replace 'DriverVer=.*','DriverVer=12/29/2026,0.1.0.44' | Set-Content upstream\cyw-bluetooth\pi5bluetooth.inf
+          (Get-Content upstream\cyw-bluetooth\pi5bluetooth.inf) -replace 'DriverVer=.*','DriverVer=12/29/2026,0.1.0.45' | Set-Content upstream\cyw-bluetooth\pi5bluetooth.inf
           $cert = New-SelfSignedCertificate -Type CodeSigningCert -Subject 'CN=Pi 5 Bluetooth test build' `
             -CertStoreLocation Cert:\CurrentUser\My -HashAlgorithm SHA256 -NotAfter (Get-Date).AddYears(5)
           .\upstream\build.ps1 -Driver cyw-bluetooth -Output "$env:GITHUB_WORKSPACE\out" -CertificateThumbprint $cert.Thumbprint

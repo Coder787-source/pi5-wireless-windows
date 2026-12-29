@@ -24,7 +24,7 @@ index cbf8871..9e8303b 100644
      status = WdfObjectAllocateContext(Request, &attributes, &context);
      if (!NT_SUCCESS(status)) return status;
 diff --git a/cyw-bluetooth/device.c b/cyw-bluetooth/device.c
-index b542963..1a786d5 100644
+index b542963..2a0f0e7 100644
 --- a/cyw-bluetooth/device.c
 +++ b/cyw-bluetooth/device.c
 @@ -32,6 +32,47 @@ VOID BtCheckpoint(PFDO_EXTENSION c, ULONG Stage, NTSTATUS Status)
@@ -109,7 +109,7 @@ index b542963..1a786d5 100644
      SERIAL_TIMEOUTS timeouts = {0};
      ULONG purge = SERIAL_PURGE_RXCLEAR | SERIAL_PURGE_TXCLEAR;
      NTSTATUS status;
-@@ -203,7 +251,18 @@ BOOLEAN DeviceInitialize(PFDO_EXTENSION c, WDFIOTARGET Target, WDFREQUEST Reques
+@@ -203,7 +251,32 @@ BOOLEAN DeviceInitialize(PFDO_EXTENSION c, WDFIOTARGET Target, WDFREQUEST Reques
      status = BtIoctl(Target, IOCTL_SERIAL_SET_TIMEOUTS, &timeouts, sizeof(timeouts)); if (!NT_SUCCESS(status)) goto Done;
      status = BtIoctl(Target, IOCTL_SERIAL_PURGE, &purge, sizeof(purge)); if (!NT_SUCCESS(status)) goto Done;
      stage = 50; BtCheckpoint(c, stage, STATUS_PENDING);
@@ -123,6 +123,20 @@ index b542963..1a786d5 100644
 +            BtDelay(50);
 +            status = BtCommand(Target, reset, sizeof(reset), event, &size);
 +            if (NT_SUCCESS(status)) break;
++            {
++                /* record: attempt status, queue sizes, modem lines */
++                SERIAL_STATUS st = {0}; ULONG modem = 0xEEEEEEEE; ULONG rec[4];
++                WDF_MEMORY_DESCRIPTOR o1, o2;
++                WDF_REQUEST_SEND_OPTIONS opt;
++                WDF_MEMORY_DESCRIPTOR_INIT_BUFFER(&o1, &st, sizeof(st));
++                WDF_MEMORY_DESCRIPTOR_INIT_BUFFER(&o2, &modem, sizeof(modem));
++                WDF_REQUEST_SEND_OPTIONS_INIT(&opt, WDF_REQUEST_SEND_OPTION_TIMEOUT);
++                WDF_REQUEST_SEND_OPTIONS_SET_TIMEOUT(&opt, WDF_REL_TIMEOUT_IN_SEC(1));
++                (void)WdfIoTargetSendIoctlSynchronously(Target, NULL, IOCTL_SERIAL_GET_COMMSTATUS, NULL, &o1, &opt, NULL);
++                (void)WdfIoTargetSendIoctlSynchronously(Target, NULL, IOCTL_SERIAL_GET_MODEMSTATUS, NULL, &o2, &opt, NULL);
++                rec[0] = (ULONG)status; rec[1] = st.AmountInInQueue; rec[2] = st.AmountInOutQueue; rec[3] = modem;
++                BtRing(5, (const UCHAR *)rec, sizeof(rec), c);
++            }
 +        }
 +        if (!NT_SUCCESS(status)) goto Done;
 +    }
