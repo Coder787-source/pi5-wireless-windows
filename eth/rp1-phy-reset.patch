@@ -1,0 +1,83 @@
+diff --git a/rp1-ethernet/miniport.c b/rp1-ethernet/miniport.c
+index 4109414..1b82f8e 100644
+--- a/rp1-ethernet/miniport.c
++++ b/rp1-ethernet/miniport.c
+@@ -1040,6 +1040,70 @@ counter:    result = &value64; size = length == sizeof(ULONG) ? sizeof(ULONG) :
+     return status;
+ }
+ 
++/* The board holds the PHY in reset through RP1 GPIO 32 (ETH_RST_N, active low)
++   and the firmware leaves it there, so MDIO reads return all ones. Linux
++   pulses this line from the devicetree "phy-reset-gpios". Do the same through
++   RP1's own pad, IO and RIO registers (offsets inside the RP1 peripheral BAR)
++   using single-bit atomic aliases, so no other pin is touched. */
++#define RP1_ETH_RST_PIN     32u
++#define RP1_IO_BANK1        0xD4000u
++#define RP1_RIO_BANK1       0xE4000u
++#define RP1_PADS_BANK1      0xF4000u
++#define RP1_RIO_OUT         0x0000u
++#define RP1_RIO_OE          0x0004u
++#define RP1_RIO_SET         0x2000u
++#define RP1_RIO_CLR         0x3000u
++
++static BOOLEAN ResetPhy(ADAPTER *a)
++{
++    PHYSICAL_ADDRESS base, where;
++    volatile ULONG *io, *rio, *pads;
++    ULONG pin = RP1_ETH_RST_PIN - 28u, bit, ctrl, pad, i;
++    uint16_t id = 0xffff;
++    if ((a->mmioAddress.QuadPart & 0xFFFFFull) != 0x100000ull) return FALSE;
++    base.QuadPart = a->mmioAddress.QuadPart - 0x100000ll;
++    where.QuadPart = base.QuadPart + RP1_IO_BANK1;
++    io = MmMapIoSpaceEx(where, 0x1000, PAGE_READWRITE | PAGE_NOCACHE);
++    where.QuadPart = base.QuadPart + RP1_RIO_BANK1;
++    rio = MmMapIoSpaceEx(where, 0x4000, PAGE_READWRITE | PAGE_NOCACHE);
++    where.QuadPart = base.QuadPart + RP1_PADS_BANK1;
++    pads = MmMapIoSpaceEx(where, 0x1000, PAGE_READWRITE | PAGE_NOCACHE);
++    if (!io || !rio || !pads) {
++        if (io) MmUnmapIoSpace((PVOID)io, 0x1000);
++        if (rio) MmUnmapIoSpace((PVOID)rio, 0x4000);
++        if (pads) MmUnmapIoSpace((PVOID)pads, 0x1000);
++        return FALSE;
++    }
++    bit = 1u << pin;
++    pad = READ_REGISTER_ULONG((PULONG)&pads[1 + pin]);
++    ctrl = READ_REGISTER_ULONG((PULONG)&io[1 + pin * 2]);
++    Diagnostic(a, L"DiagRstPad", pad);
++    Diagnostic(a, L"DiagRstCtrl", ctrl);
++    Diagnostic(a, L"DiagRstOutOe", (READ_REGISTER_ULONG((PULONG)&rio[RP1_RIO_OUT / 4]) & bit ? 1u : 0u) |
++                                   (READ_REGISTER_ULONG((PULONG)&rio[RP1_RIO_OE / 4]) & bit ? 2u : 0u));
++    /* Pad: output not disabled (OD, bit 7). Function: SYS_RIO (5), normal OUTOVER/OEOVER. */
++    WRITE_REGISTER_ULONG((PULONG)&pads[1 + pin], pad & ~0x80u);
++    WRITE_REGISTER_ULONG((PULONG)&io[1 + pin * 2], (ctrl & ~(0x1Fu | (3u << 12) | (3u << 14))) | 5u);
++    WRITE_REGISTER_ULONG((PULONG)&rio[(RP1_RIO_SET + RP1_RIO_OUT) / 4], bit);   /* high */
++    WRITE_REGISTER_ULONG((PULONG)&rio[(RP1_RIO_SET + RP1_RIO_OE) / 4], bit);    /* drive */
++    (void)READ_REGISTER_ULONG((PULONG)&rio[RP1_RIO_OUT / 4]);
++    DelayUs(a, 2000);
++    WRITE_REGISTER_ULONG((PULONG)&rio[(RP1_RIO_CLR + RP1_RIO_OUT) / 4], bit);   /* assert reset */
++    (void)READ_REGISTER_ULONG((PULONG)&rio[RP1_RIO_OUT / 4]);
++    DelayUs(a, 20000);
++    WRITE_REGISTER_ULONG((PULONG)&rio[(RP1_RIO_SET + RP1_RIO_OUT) / 4], bit);   /* release */
++    (void)READ_REGISTER_ULONG((PULONG)&rio[RP1_RIO_OUT / 4]);
++    for (i = 0; i < 40; ++i) {
++        DelayUs(a, 10000);
++        if (gem_mdio_read(&a->io, 2, &id) && id != 0xffff && id != 0) break;
++    }
++    Diagnostic(a, L"DiagRstPollMs", (i + 1) * 10);
++    MmUnmapIoSpace((PVOID)io, 0x1000);
++    MmUnmapIoSpace((PVOID)rio, 0x4000);
++    MmUnmapIoSpace((PVOID)pads, 0x1000);
++    return id != 0xffff && id != 0;
++}
++
+ _Use_decl_annotations_
+ NDIS_STATUS Initialize(NDIS_HANDLE handle, NDIS_HANDLE driverContext,
+                        PNDIS_MINIPORT_INIT_PARAMETERS parameters)
+@@ -1123,6 +1187,7 @@ NDIS_STATUS Initialize(NDIS_HANDLE handle, NDIS_HANDLE driverContext,
+     WriteRegister(a, GEM_NCR, GEM_MPE | (1u << 5)); /* reset statistics */
+     WriteRegister(a, GEM_NCFGR, (ReadRegister(a, GEM_NCFGR) & ~(7u << 18)) | (5u << 18));
+     WriteRegister(a, GEM_NCR, GEM_MPE);
++    (void)ResetPhy(a);
+     if (!gem_mdio_read(&a->io, 2, &phyHigh) || !gem_mdio_read(&a->io, 3, &phyLow)) goto failed;
+     phy = ((ULONG)phyHigh << 16) | phyLow;
+     Diagnostic(a, L"DiagPhyId", phy);
