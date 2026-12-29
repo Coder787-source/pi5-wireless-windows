@@ -22,13 +22,13 @@ jobs:
           # Our firmware has no device entry for the PM block, so bind to a root-enumerated
           # device that is given the PM block's memory range by the INF itself.
           $inf = 'rw\drivers\bcm2712pm\bcm2712pm.inf'
-          $t = Get-Content $inf -Raw
+          $t = (Get-Content $inf -Raw) -replace "`r`n", "`n"
           $t = $t -replace '(?m)^%Bcm2712Pm\.DeviceDesc% = Bcm2712Pm_Install, ACPI\\VEN_BRCM&DEV_2719\r?\n', ''
           $t = $t.Replace('%Bcm2712Pm.DeviceDesc% = Bcm2712Pm_Install, ACPI\BRCM2719', '%Bcm2712Pm.DeviceDesc% = Bcm2712Pm_Install, ROOT\PI5PM')
-          $t = $t.Replace('[Bcm2712Pm_Install.NTARM64]' + "`r`n" + 'CopyFiles = Bcm2712Pm_CopyFiles', '[Bcm2712Pm_Install.NTARM64]' + "`r`n" + 'CopyFiles = Bcm2712Pm_CopyFiles' + "`r`n" + 'LogConfig = Bcm2712Pm_LC')
-          $t = $t.Replace('[Bcm2712Pm_CopyFiles]', "[Bcm2712Pm_LC]`r`nConfigPriority = NORMAL`r`nMemConfig = 107d200000-107d2005ff`r`n`r`n[Bcm2712Pm_CopyFiles]")
+          $t = $t.Replace('[Bcm2712Pm_Install.NTARM64]' + "`n" + 'CopyFiles = Bcm2712Pm_CopyFiles', '[Bcm2712Pm_Install.NTARM64]' + "`n" + 'CopyFiles = Bcm2712Pm_CopyFiles' + "`n" + 'LogConfig = Bcm2712Pm_LC')
+          $t = $t.Replace('[Bcm2712Pm_CopyFiles]', "[Bcm2712Pm_LC]`nConfigPriority = NORMAL`nMemConfig = 107d200000-107d2005ff`n`n[Bcm2712Pm_CopyFiles]")
           if ($t -notmatch 'ROOT\\PI5PM' -or $t -notmatch 'MemConfig' -or $t -notmatch 'LogConfig') { throw 'inf patch failed' }
-          Set-Content $inf $t -NoNewline
+          Set-Content $inf ($t -replace "`n", "`r`n") -NoNewline
           Get-Content $inf | Select-Object -First 45
           foreach ($f in 'New-DriverSigningCert.ps1', 'build_kmdf_driver.ps1') {
             $p = "rw\tools\windows\$f"
