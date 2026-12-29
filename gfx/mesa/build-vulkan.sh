@@ -75,6 +75,7 @@ if [ -f "$dll" ]; then
     $zig cc -target aarch64-windows-gnu -O1 -I"$work/src/include" -I"$here" "$here/vkwin.c" -o "$work/vkout/vkwin.exe" -lgdi32 -luser32
     $zig cc -target aarch64-windows-gnu -O1 "$here/dbglaunch.c" -o "$work/vkout/dbglaunch.exe"
     $zig cc -target aarch64-windows-gnu -O1 -I"$work/src/include" -I"$here" "$here/vkbench.c" -o "$work/vkout/vkbench.exe"
+    $zig cc -target aarch64-windows-gnu -O1 -I"$work/src/include" -I"$here" "$here/vktex.c" -o "$work/vkout/vktex.exe"
     cat > "$work/vkout/pi5_icd.json" <<'JSON'
 { "file_format_version": "1.0.0", "ICD": { "library_path": ".\\libvulkan_broadcom.dll", "api_version": "1.3.0" } }
 JSON
