@@ -1,0 +1,39 @@
+# Adds hardware watchdog controls (start / pet / stop) to damian5466's PM-block driver.
+# That driver owns the PM block's memory range, so the watchdog has to live inside it.
+name: Build PM driver with watchdog
+on:
+  workflow_dispatch:
+  push:
+    branches: [main, wifi-fix]
+    paths: ["watchdog/**", ".github/workflows/pm-watchdog.yml"]
+permissions:
+  contents: read
+env:
+  DRIVERS_COMMIT: bbafe94
+jobs:
+  pm:
+    runs-on: windows-2022
+    defaults: { run: { shell: powershell } }
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build
+        run: |
+          git clone -q -c core.autocrlf=false https://github.com/damian5466/rpi5-windows-drivers.git upstream
+          if ($LASTEXITCODE) { throw 'clone failed' }
+          git -C upstream checkout -q $env:DRIVERS_COMMIT
+          if ($LASTEXITCODE) { throw 'checkout failed' }
+          git -C upstream apply --verbose --ignore-whitespace "$env:GITHUB_WORKSPACE\watchdog\pm-watchdog.patch"
+          if ($LASTEXITCODE) { throw 'watchdog patch failed' }
+          (Get-Content upstream\pi5-pm\pi5pm.inf) -replace 'DriverVer=.*','DriverVer=12/29/2026,0.1.0.9' | Set-Content upstream\pi5-pm\pi5pm.inf
+          $cert = New-SelfSignedCertificate -Type CodeSigningCert -Subject 'CN=Pi 5 PM watchdog test build' `
+            -CertStoreLocation Cert:\CurrentUser\My -HashAlgorithm SHA256 -NotAfter (Get-Date).AddYears(5)
+          .\upstream\build.ps1 -Driver pi5-pm -Output "$env:GITHUB_WORKSPACE\out" -CertificateThumbprint $cert.Thumbprint
+          Export-Certificate -Cert $cert -FilePath .\out\pi5-pm-test.cer | Out-Null
+          Remove-Item "Cert:\CurrentUser\My\$($cert.Thumbprint)" -DeleteKey
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pi5-pm-watchdog
+          if-no-files-found: error
+          path: |
+            out
+            !out/.work
