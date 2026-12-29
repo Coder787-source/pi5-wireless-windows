@@ -28,6 +28,9 @@ if [ ! -d "$work/src" ]; then
     # v3dv has no Windows surface extension upstream: advertise it (the common WSI code implements it).
     sed -i 's|^   .KHR_surface                         = true,$|   .KHR_surface                         = true,\n   .KHR_win32_surface                   = true,|' "$work/src/src/broadcom/vulkan/v3dv_device.c"
     grep -q '^   .KHR_win32_surface                   = true,$' "$work/src/src/broadcom/vulkan/v3dv_device.c"
+    # Swapchain images ask for the DRM display-device allocation; there is none on Windows, so allocate normally.
+    sed -i 's|^   if (wsi_info) {$|   if (0 \&\& wsi_info) {|' "$work/src/src/broadcom/vulkan/v3dv_device.c"
+    grep -q '^   if (0 && wsi_info) {$' "$work/src/src/broadcom/vulkan/v3dv_device.c"
     git clone -q --depth 1 --branch v1.619.1 https://github.com/microsoft/DirectX-Headers.git "$work/src/subprojects/DirectX-Headers-1.0"
     git clone -q --depth 1 --branch v1.3.1 https://github.com/madler/zlib.git "$work/zlib"
 fi
