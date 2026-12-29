@@ -1,14 +1,16 @@
 diff --git a/bcm2712-uart/driver.c b/bcm2712-uart/driver.c
-index 5e53889..c29f00b 100644
+index 5e53889..dad95f4 100644
 --- a/bcm2712-uart/driver.c
 +++ b/bcm2712-uart/driver.c
-@@ -1,4 +1,5 @@
+@@ -1,5 +1,7 @@
  // SPDX-License-Identifier: BSD-2-Clause-Patent
 +#define RESHUB_USE_HELPER_ROUTINES
  #include "hardware.h"
++#include <ntstrsafe.h>
  #include <acpiioct.h>
  #include <reshub.h>
-@@ -165,6 +166,40 @@ NTSTATUS UartPrepare(WDFDEVICE Device, WDFCMRESLIST Raw, WDFCMRESLIST Translated
+ 
+@@ -165,6 +167,40 @@ NTSTATUS UartPrepare(WDFDEVICE Device, WDFCMRESLIST Raw, WDFCMRESLIST Translated
          WDF_NO_OBJECT_ATTRIBUTES, &c->Key);
      if (!NT_SUCCESS(status)) { MmUnmapIoSpace(c->Registers, 0x20); c->Registers = NULL; return status; }
      UartStage(c, 80);
@@ -49,7 +51,7 @@ index 5e53889..c29f00b 100644
      return STATUS_SUCCESS;
  }
  _Use_decl_annotations_
-@@ -173,6 +208,11 @@ NTSTATUS UartRelease(WDFDEVICE Device, WDFCMRESLIST Translated)
+@@ -173,6 +209,11 @@ NTSTATUS UartRelease(WDFDEVICE Device, WDFCMRESLIST Translated)
      UART_CONTEXT *c = UartContext(Device);
      UNREFERENCED_PARAMETER(Translated);
      (void)WdfTimerStop(c->Telemetry, TRUE);
