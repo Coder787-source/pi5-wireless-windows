@@ -25,6 +25,7 @@ static int pick_memory(VkPhysicalDeviceMemoryProperties *mp, uint32_t bits, VkMe
 
 int main(void)
 {
+    setvbuf(stdout, NULL, _IONBF, 0);
     HMODULE lib = LoadLibraryA("vulkan-1.dll");
     gipa = (PFN_vkGetInstanceProcAddr)GetProcAddress(lib, "vkGetInstanceProcAddr");
     VkApplicationInfo app = { VK_STRUCTURE_TYPE_APPLICATION_INFO, NULL, "pi5-vkclear", 1, "none", 1, VK_API_VERSION_1_1 };
@@ -54,15 +55,16 @@ int main(void)
     DFN(CmdPipelineBarrier); DFN(CmdClearColorImage); DFN(CmdCopyImageToBuffer); DFN(CmdFillBuffer); DFN(CmdCopyBuffer);
     DFN(CreateFence); DFN(QueueSubmit); DFN(WaitForFences);
     VkQueue queue; GetDeviceQueue(dev, family, 0, &queue);
+    printf("functions loaded: %p %p %p %p\n", (void *)CreateImage, (void *)CmdClearColorImage, (void *)CmdFillBuffer, (void *)QueueSubmit);
 
     VkImageCreateInfo imgi = { VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO, NULL, 0, VK_IMAGE_TYPE_2D, VK_FORMAT_R8G8B8A8_UNORM, {W, H, 1}, 1, 1,
         VK_SAMPLE_COUNT_1_BIT, VK_IMAGE_TILING_OPTIMAL, VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT,
         VK_SHARING_MODE_EXCLUSIVE, 0, NULL, VK_IMAGE_LAYOUT_UNDEFINED };
-    VkImage img; CHECK(CreateImage(dev, &imgi, NULL, &img));
+    VkImage img; CHECK(CreateImage(dev, &imgi, NULL, &img)); printf("image created\n");
     VkMemoryRequirements ir; GetImageMemoryRequirements(dev, img, &ir);
     int mt = pick_memory(&mp, ir.memoryTypeBits, 0);
     VkMemoryAllocateInfo mai = { VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, NULL, ir.size, (uint32_t)mt };
-    VkDeviceMemory imem; CHECK(AllocateMemory(dev, &mai, NULL, &imem)); CHECK(BindImageMemory(dev, img, imem, 0));
+    VkDeviceMemory imem; CHECK(AllocateMemory(dev, &mai, NULL, &imem)); CHECK(BindImageMemory(dev, img, imem, 0)); printf("image memory bound (type %d, %llu bytes)\n", mt, (unsigned long long)ir.size);
 
     VkBufferCreateInfo bci = { VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, NULL, 0, W * H * 4,
         VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT, VK_SHARING_MODE_EXCLUSIVE, 0, NULL };
@@ -78,6 +80,7 @@ int main(void)
         memset(map[i], 0xEE, W * H * 4);
     }
 
+    printf("buffers ready\n");
     VkCommandPoolCreateInfo cpi = { VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO, NULL, 0, family };
     VkCommandPool pool; CHECK(CreateCommandPool(dev, &cpi, NULL, &pool));
     VkCommandBufferAllocateInfo cai = { VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO, NULL, pool, VK_COMMAND_BUFFER_LEVEL_PRIMARY, 1 };
@@ -100,7 +103,7 @@ int main(void)
     VkMemoryBarrier mb = { VK_STRUCTURE_TYPE_MEMORY_BARRIER, NULL, VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_TRANSFER_READ_BIT };
     CmdPipelineBarrier(cb, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 1, &mb, 0, NULL, 0, NULL);
     CmdCopyBuffer(cb, buf[1], buf[0], 1, &bc); /* the first 256 bytes of the first buffer become the fill pattern */
-    CHECK(EndCommandBuffer(cb));
+    CHECK(EndCommandBuffer(cb)); printf("recorded\n");
     VkFenceCreateInfo fci = { VK_STRUCTURE_TYPE_FENCE_CREATE_INFO, NULL, 0 };
     VkFence fence; CHECK(CreateFence(dev, &fci, NULL, &fence));
     VkSubmitInfo si = { VK_STRUCTURE_TYPE_SUBMIT_INFO, NULL, 0, NULL, NULL, 1, &cb, 0, NULL };
