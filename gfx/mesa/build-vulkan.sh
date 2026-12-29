@@ -26,8 +26,8 @@ if [ ! -d "$work/src" ]; then
     sed -i 's|^   result = vk_queue_enable_submit_thread(&queue->vk);$|   result = VK_SUCCESS; /* no submit thread on Windows */|' "$work/src/src/broadcom/vulkan/v3dv_device.c"
     ! grep -q '^   result = vk_queue_enable_submit_thread' "$work/src/src/broadcom/vulkan/v3dv_device.c"
     # v3dv has no Windows surface extension upstream: advertise it (the common WSI code implements it).
-    sed -i 's|^   .KHR_xlib_surface                    = true,$|   .KHR_win32_surface                   = true,|' "$work/src/src/broadcom/vulkan/v3dv_device.c"
-    grep -q 'KHR_win32_surface                   = true' "$work/src/src/broadcom/vulkan/v3dv_device.c"
+    sed -i 's|^   .KHR_surface                         = true,$|   .KHR_surface                         = true,\n   .KHR_win32_surface                   = true,|' "$work/src/src/broadcom/vulkan/v3dv_device.c"
+    grep -q '^   .KHR_win32_surface                   = true,$' "$work/src/src/broadcom/vulkan/v3dv_device.c"
     git clone -q --depth 1 --branch v1.619.1 https://github.com/microsoft/DirectX-Headers.git "$work/src/subprojects/DirectX-Headers-1.0"
     git clone -q --depth 1 --branch v1.3.1 https://github.com/madler/zlib.git "$work/zlib"
 fi
