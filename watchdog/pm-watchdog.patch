@@ -1,0 +1,129 @@
+diff --git a/common/pi5-pm.h b/common/pi5-pm.h
+index 863d881..b55d340 100644
+--- a/common/pi5-pm.h
++++ b/common/pi5-pm.h
+@@ -12,6 +12,12 @@
+ #define IOCTL_PI5_PM_ACQUIRE CTL_CODE(FILE_DEVICE_UNKNOWN, 0x881, METHOD_BUFFERED, FILE_WRITE_DATA)
+ #define IOCTL_PI5_PM_TRANSITION CTL_CODE(FILE_DEVICE_UNKNOWN, 0x882, METHOD_BUFFERED, FILE_WRITE_DATA)
+ #define IOCTL_PI5_PM_RELEASE CTL_CODE(FILE_DEVICE_UNKNOWN, 0x883, METHOD_BUFFERED, FILE_WRITE_DATA)
++/* Hardware watchdog (PM_RSTC/PM_WDOG). START and PET take a uint32 timeout in
++ * milliseconds (1000..15000); STOP takes nothing. Only SYSTEM may write. The
++ * watchdog is disarmed when the device stops or the system sleeps. */
++#define IOCTL_PI5_PM_WDOG_START CTL_CODE(FILE_DEVICE_UNKNOWN, 0x884, METHOD_BUFFERED, FILE_WRITE_DATA)
++#define IOCTL_PI5_PM_WDOG_PET CTL_CODE(FILE_DEVICE_UNKNOWN, 0x885, METHOD_BUFFERED, FILE_WRITE_DATA)
++#define IOCTL_PI5_PM_WDOG_STOP CTL_CODE(FILE_DEVICE_UNKNOWN, 0x886, METHOD_BUFFERED, FILE_WRITE_DATA)
+ 
+ typedef struct {
+     uint32_t Version, Domain, Reset, Reserved;
+diff --git a/pi5-pm/driver.c b/pi5-pm/driver.c
+index fcdbfd0..c938f67 100644
+--- a/pi5-pm/driver.c
++++ b/pi5-pm/driver.c
+@@ -15,6 +15,8 @@ typedef struct {
+     PM_HW_IO Io;
+     PM_HW_STATE Hw;
+     BOOLEAN Pinned;
++    BOOLEAN WdogArmed;
++    ULONG WdogMs;
+     PI5_PM_STATUS Status;
+ } PM_CONTEXT;
+ WDF_DECLARE_CONTEXT_TYPE_WITH_NAME(PM_CONTEXT, PmContext)
+@@ -301,6 +303,7 @@ NTSTATUS PmReleaseHardware(WDFDEVICE device, WDFCMRESLIST translated)
+     PM_CONTEXT *c = PmContext(device);
+     UNREFERENCED_PARAMETER(translated);
+     WdfWaitLockAcquire(c->Lock, NULL);
++    if (c->Registers && c->WdogArmed) { (void)PmHwWdogStop(&c->Io); c->WdogArmed = FALSE; }
+     if (c->Owner) {
+         PmSnapshot(c);
+         PmFault(c, STATUS_DEVICE_BUSY, 0);
+@@ -366,6 +369,7 @@ NTSTATUS PmD0Exit(WDFDEVICE device, WDF_POWER_DEVICE_STATE target)
+     NTSTATUS status = STATUS_SUCCESS;
+     UNREFERENCED_PARAMETER(target);
+     WdfWaitLockAcquire(c->Lock, NULL);
++    if (c->Registers && c->WdogArmed) { (void)PmHwWdogStop(&c->Io); c->WdogArmed = FALSE; }
+     c->Status.Online = 0;
+     if (c->Owner) {
+         PmSnapshot(c);
+@@ -387,7 +391,10 @@ VOID PmControl(WDFQUEUE queue, WDFREQUEST request, size_t outputLength,
+     if ((code == IOCTL_PI5_PM_QUERY && inputLength != 0) ||
+         (code == IOCTL_PI5_PM_RELEASE && (inputLength != sizeof(PI5_PM_LEASE_REQUEST) || outputLength != 0)) ||
+         (code == IOCTL_PI5_PM_ACQUIRE && (inputLength != sizeof(PI5_PM_LEASE_REQUEST) || outputLength != 0)) ||
+-        (code == IOCTL_PI5_PM_TRANSITION && (inputLength != sizeof(PI5_PM_TRANSITION) || outputLength != 0))) {
++        (code == IOCTL_PI5_PM_TRANSITION && (inputLength != sizeof(PI5_PM_TRANSITION) || outputLength != 0)) ||
++        (code == IOCTL_PI5_PM_WDOG_START && (inputLength != sizeof(ULONG) || outputLength != 0)) ||
++        (code == IOCTL_PI5_PM_WDOG_PET && (inputLength != 0 || outputLength != 0)) ||
++        (code == IOCTL_PI5_PM_WDOG_STOP && (inputLength != 0 || outputLength != 0))) {
+         WdfRequestComplete(request, STATUS_INVALID_PARAMETER);
+         return;
+     }
+@@ -405,6 +412,20 @@ VOID PmControl(WDFQUEUE queue, WDFREQUEST request, size_t outputLength,
+             *out = c->Status;
+             written = sizeof(*out);
+         }
++    } else if (code == IOCTL_PI5_PM_WDOG_START) {
++        ULONG *ms;
++        status = WdfRequestRetrieveInputBuffer(request, sizeof(*ms), (PVOID *)&ms, NULL);
++        if (NT_SUCCESS(status)) {
++            c->WdogMs = *ms < 1000u ? 1000u : *ms > 15000u ? 15000u : *ms;
++            status = PmHwWdogStart(&c->Io, c->WdogMs) == PmHwOk ? STATUS_SUCCESS : STATUS_INVALID_PARAMETER;
++            if (NT_SUCCESS(status)) c->WdogArmed = TRUE;
++        }
++    } else if (code == IOCTL_PI5_PM_WDOG_PET) {
++        if (!c->WdogArmed) status = STATUS_INVALID_DEVICE_STATE;
++        else status = PmHwWdogStart(&c->Io, c->WdogMs) == PmHwOk ? STATUS_SUCCESS : STATUS_INVALID_PARAMETER;
++    } else if (code == IOCTL_PI5_PM_WDOG_STOP) {
++        status = PmHwWdogStop(&c->Io) == PmHwOk ? STATUS_SUCCESS : STATUS_INVALID_PARAMETER;
++        c->WdogArmed = FALSE;
+     } else if (WdfRequestGetRequestorMode(request) != KernelMode || !file) {
+         status = STATUS_ACCESS_DENIED;
+     } else if (code == IOCTL_PI5_PM_ACQUIRE) {
+diff --git a/pi5-pm/hardware.c b/pi5-pm/hardware.c
+index ddcbb67..079a017 100644
+--- a/pi5-pm/hardware.c
++++ b/pi5-pm/hardware.c
+@@ -75,3 +75,26 @@ PM_HW_RESULT PmHwRelease(const PM_HW_IO *io, PM_HW_STATE *state)
+     }
+     return PmHwOk;
+ }
++
++/* bcm2835-style watchdog: WDOG holds the countdown in 1/65536 s ticks, RSTC
++ * selects a full reset on expiry. Writing RSTC=0x102 disarms it. */
++PM_HW_RESULT PmHwWdogStart(const PM_HW_IO *io, uint32_t timeoutMs)
++{
++    uint32_t ticks, rstc;
++    if (!io || !io->Read || !io->Write) return PmHwInvalid;
++    if (timeoutMs < 1000u) timeoutMs = 1000u;
++    if (timeoutMs > 15000u) timeoutMs = 15000u;
++    ticks = (uint32_t)(((uint64_t)timeoutMs * 65536u + 999u) / 1000u);
++    if (ticks > 0x000fffffu) ticks = 0x000fffffu;
++    rstc = Read(io, PM_HW_RSTC);
++    Write(io, PM_HW_WDOG, ticks);
++    Write(io, PM_HW_RSTC, (rstc & ~0x30u) | 0x20u);
++    return PmHwOk;
++}
++
++PM_HW_RESULT PmHwWdogStop(const PM_HW_IO *io)
++{
++    if (!io || !io->Write) return PmHwInvalid;
++    Write(io, PM_HW_RSTC, 0x102u);
++    return PmHwOk;
++}
+diff --git a/pi5-pm/hardware.h b/pi5-pm/hardware.h
+index 660a91d..a6bc25d 100644
+--- a/pi5-pm/hardware.h
++++ b/pi5-pm/hardware.h
+@@ -6,6 +6,8 @@
+ #define PM_HW_V3D 0x304u
+ #define PM_HW_V3DRSTN 0x40u
+ #define PM_HW_V3D_ENAB 0x1000u
++#define PM_HW_RSTC 0x1cu
++#define PM_HW_WDOG 0x24u
+ 
+ typedef struct {
+     void *Context;
+@@ -30,3 +32,5 @@ PM_HW_RESULT PmHwAcquire(const PM_HW_IO *io, PM_HW_STATE *state);
+ PM_HW_RESULT PmHwSetV3dReset(const PM_HW_IO *io, PM_HW_STATE *state,
+                             uint32_t release);
+ PM_HW_RESULT PmHwRelease(const PM_HW_IO *io, PM_HW_STATE *state);
++PM_HW_RESULT PmHwWdogStart(const PM_HW_IO *io, uint32_t timeoutMs);
++PM_HW_RESULT PmHwWdogStop(const PM_HW_IO *io);
