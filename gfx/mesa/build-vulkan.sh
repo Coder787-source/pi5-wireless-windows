@@ -31,6 +31,9 @@ if [ ! -d "$work/src" ]; then
     # Swapchain images ask for the DRM display-device allocation; there is none on Windows, so allocate normally.
     sed -i 's|^   if (wsi_info) {$|   if (0 \&\& wsi_info) {|' "$work/src/src/broadcom/vulkan/v3dv_device.c"
     grep -q '^   if (0 && wsi_info) {$' "$work/src/src/broadcom/vulkan/v3dv_device.c"
+    # The render "fd" is a fake handle (1); closing it would close stdout, or abort in programs without one.
+    sed -i 's|^   close(device->render_fd);$|   /* fake fd on Windows: nothing to close */|' "$work/src/src/broadcom/vulkan/v3dv_device.c"
+    ! grep -q '^   close(device->render_fd);' "$work/src/src/broadcom/vulkan/v3dv_device.c"
     git clone -q --depth 1 --branch v1.619.1 https://github.com/microsoft/DirectX-Headers.git "$work/src/subprojects/DirectX-Headers-1.0"
     git clone -q --depth 1 --branch v1.3.1 https://github.com/madler/zlib.git "$work/zlib"
 fi
