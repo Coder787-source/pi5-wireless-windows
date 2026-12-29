@@ -29,10 +29,10 @@ jobs:
           for f in $(cat out/files.txt | head -5); do b=$(basename $f); grep -n -i "video" $f > out/$b.video.txt; done
           ls -la out
           H=$(ls wdk.arm64/c/Include/10.0.*/um/d3d10umddi.h)
-          echo ==A; sed -n '3065,3190p' $H
-          echo ==B; sed -n '3786,3820p' $H
-          echo ==C; sed -n '4038,4056p' $H
-          echo ==D; grep -n 'VideoDeviceFuncs\|VIDEODEVICEFUNCS' $H
+          echo ==A; grep -n 'VIDEO_INPUT\|VIDEO_OUTPUT\|pVideoInterface\|VideoInterface\|DXGI_DDI_BASE' $H | head -40
+          echo ==B; grep -n 'typedef struct D3D11DDIARG_CREATEDEVICE' -A45 $H | head -90
+          echo ==C; sed -n 4395,4410p $H; sed -n 4535,4548p $H
+          echo ==D; grep -n 'D3DWDDM2_2DDI_VIDEO\|WDDM2_2.*VIDEODEVICE' $H | head
           echo ==E; grep -n 'D3D11_1DDI_HDECODE\|HRTDECODE' $H | head -8
       - uses: actions/upload-artifact@v4
         with: { name: ddi-probe, path: out }
