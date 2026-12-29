@@ -1,5 +1,5 @@
 diff --git a/src/broadcom/vulkan/meson.build b/src/broadcom/vulkan/meson.build
-index c090b19..31ba2bf 100644
+index c090b19..9215aec 100644
 --- a/src/broadcom/vulkan/meson.build
 +++ b/src/broadcom/vulkan/meson.build
 @@ -49,6 +49,10 @@ libv3dv_files = files(
@@ -13,6 +13,14 @@ index c090b19..31ba2bf 100644
  files_per_version = files(
    'v3dvx_cmd_buffer.c',
    'v3dvx_descriptor_set.c',
+@@ -118,6 +122,7 @@ libvulkan_broadcom = shared_library(
+   c_args : v3dv_flags,
+   link_args : [vulkan_icd_link_args, ld_args_build_id, ld_args_bsymbolic, ld_args_gc_sections],
+   link_depends : vulkan_icd_link_depends,
++  vs_module_defs : 'pi5_icd.def',
+   gnu_symbol_visibility : 'hidden',
+   install : true,
+ )
 diff --git a/src/broadcom/vulkan/v3dv_device.c b/src/broadcom/vulkan/v3dv_device.c
 index 9839028..9bcd508 100644
 --- a/src/broadcom/vulkan/v3dv_device.c

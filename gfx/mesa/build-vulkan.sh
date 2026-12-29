@@ -19,7 +19,7 @@ if [ ! -d "$work/src" ]; then
     git clone -q --depth 1 --branch v1.619.1 https://github.com/microsoft/DirectX-Headers.git "$work/src/subprojects/DirectX-Headers-1.0"
     git clone -q --depth 1 --branch v1.3.1 https://github.com/madler/zlib.git "$work/zlib"
 fi
-cp "$here/pi5_drm.c" "$here/pi5_drm_vk.c" "$here/pi5_vk_stubs.c" "$here/mesa-abi.h" "$here/pi5_winsys.h" "$work/src/src/broadcom/vulkan/"
+cp "$here/pi5_drm.c" "$here/pi5_drm_vk.c" "$here/pi5_vk_stubs.c" "$here/pi5_icd.def" "$here/mesa-abi.h" "$here/pi5_winsys.h" "$work/src/src/broadcom/vulkan/"
 rm -rf "$work/winshim" && cp -r "$here/winshim" "$work/winshim"
 cp "$work/zlib/zlib.h" "$work/zlib/zconf.h" "$work/winshim/"
 rm -rf "$work/zobj" && mkdir "$work/zobj"
