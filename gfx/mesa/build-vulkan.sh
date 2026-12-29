@@ -23,6 +23,8 @@ if [ ! -d "$work/src" ]; then
     # thread would let a fence wait return before the work has run. Submit on the caller's thread.
     sed -i 's|^   vk_device_enable_threaded_submit(&device->vk);$|   /* no threaded submit on Windows */|' "$work/src/src/broadcom/vulkan/v3dv_device.c"
     ! grep -q '^   vk_device_enable_threaded_submit' "$work/src/src/broadcom/vulkan/v3dv_device.c"
+    sed -i 's|^   result = vk_queue_enable_submit_thread(&queue->vk);$|   result = VK_SUCCESS; /* no submit thread on Windows */|' "$work/src/src/broadcom/vulkan/v3dv_device.c"
+    ! grep -q '^   result = vk_queue_enable_submit_thread' "$work/src/src/broadcom/vulkan/v3dv_device.c"
     git clone -q --depth 1 --branch v1.619.1 https://github.com/microsoft/DirectX-Headers.git "$work/src/subprojects/DirectX-Headers-1.0"
     git clone -q --depth 1 --branch v1.3.1 https://github.com/madler/zlib.git "$work/zlib"
 fi
