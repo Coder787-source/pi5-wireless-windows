@@ -1,3 +1,3 @@
-/* pi5_drm.c as the Vulkan driver uses it. */
-#define PI5_VULKAN 1
-#include "pi5_drm.c"
+/* The Vulkan driver talks to RasPutWin's graphics driver (see pi5_drm_rw.c). */
+
+#include "pi5_drm_rw.c"
