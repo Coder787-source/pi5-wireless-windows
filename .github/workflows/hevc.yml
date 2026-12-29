@@ -82,7 +82,7 @@ jobs:
           & $t.ClExe @cl /c /std:c11 /Fomftobj\ hevc\user\h265parse.c hevc\user\h265dec.c hevc\user\cmdgen.c
           if ($LASTEXITCODE) { throw 'decoder sources did not build' }
           & $t.ClExe @cl /EHsc /LD /Fomftobj\ hevc\mft\pi5hevcmft.cpp mftobj\h265parse.obj mftobj\h265dec.obj mftobj\cmdgen.obj /link /MACHINE:ARM64 `
-            /DEF:hevc\mft\pi5hevcmft.def /OUT:tool\pi5hevcmft.dll mfplat.lib mf.lib mfuuid.lib ole32.lib advapi32.lib @lib
+            /DEF:hevc\mft\pi5hevcmft.def /OUT:tool\pi5hevcmft.dll mfplat.lib mf.lib mfuuid.lib ole32.lib advapi32.lib runtimeobject.lib @lib
           if ($LASTEXITCODE) { throw 'video decoder component did not build' }
           & $t.ClExe @cl /EHsc /Fomftobj\ hevc\mft\mfttest.cpp /link /MACHINE:ARM64 /OUT:tool\pi5hevcmfttest.exe `
             mfplat.lib mfreadwrite.lib mfuuid.lib ole32.lib bcrypt.lib @lib
@@ -97,6 +97,20 @@ jobs:
           & $t.SignTool sign /q /s My /sha1 $cert.Thumbprint /fd SHA256 out\pi5hevc.cat
           if ($LASTEXITCODE) { throw 'catalog signing failed' }
           Export-Certificate -Cert $cert -FilePath out\pi5-hevc-test.cer | Out-Null
+          # The decoder again as a package, so that Store apps such as Media Player can use it.
+          $makeappx = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\10.*\*\makeappx.exe" | Where-Object { $_.Directory.Name -in 'arm64', 'x64' } |
+            Sort-Object { [version]$_.Directory.Parent.Name }, { $_.Directory.Name } | Select-Object -Last 1
+          if (!$makeappx) { throw 'makeappx not found' }
+          New-Item pkg\arm64, pkg\Assets -ItemType Directory -Force | Out-Null
+          Copy-Item hevc\appx\AppxManifest.xml pkg
+          Copy-Item hevc\appx\Assets\* pkg\Assets
+          Copy-Item tool\pi5hevcmft.dll pkg\arm64
+          & $t.SignTool sign /q /s My /sha1 $cert.Thumbprint /fd SHA256 pkg\arm64\pi5hevcmft.dll
+          if ($LASTEXITCODE) { throw 'decoder component signing failed' }
+          & $makeappx.FullName pack /o /nv /d pkg /p out\pi5hevc-ext.msix
+          if ($LASTEXITCODE) { throw 'package failed' }
+          & $t.SignTool sign /q /s My /sha1 $cert.Thumbprint /fd SHA256 out\pi5hevc-ext.msix
+          if ($LASTEXITCODE) { throw 'package signing failed' }
       - uses: actions/upload-artifact@v4
         with:
           name: pi5-hevc

@@ -10,6 +10,11 @@
 #include <mfidl.h>
 #include <mftransform.h>
 #include <mferror.h>
+#include <roapi.h>
+#include <hstring.h>
+#include <inspectable.h>
+#include <activation.h>
+#include <windows.media.h>
 #include <new>
 #include <stdio.h>
 #include <stdlib.h>
@@ -56,7 +61,7 @@ struct Frame {
     Frame *next;
 };
 
-class Decoder final : public IMFTransform {
+class Decoder final : public IMFTransform, public ABI::Windows::Media::IMediaExtension {
 public:
     Decoder()
     {
@@ -73,6 +78,11 @@ public:
             AddRef();
             return S_OK;
         }
+        if (iid == __uuidof(IInspectable) || iid == __uuidof(ABI::Windows::Media::IMediaExtension)) {
+            *out = static_cast<ABI::Windows::Media::IMediaExtension *>(this);
+            AddRef();
+            return S_OK;
+        }
         *out = nullptr;
         return E_NOINTERFACE;
     }
@@ -83,6 +93,23 @@ public:
         if (!n) delete this;
         return (ULONG)n;
     }
+
+    // Store apps such as Media Player create the decoder as a Windows Runtime class from a package.
+    STDMETHODIMP GetIids(ULONG *count, IID **iids) override
+    {
+        if (!count || !iids) return E_POINTER;
+        *count = 0;
+        *iids = nullptr;
+        return S_OK;
+    }
+    STDMETHODIMP GetRuntimeClassName(HSTRING *name) override { return WindowsCreateString(L"Pi5HevcDecMft", 13, name); }
+    STDMETHODIMP GetTrustLevel(TrustLevel *level) override
+    {
+        if (!level) return E_POINTER;
+        *level = BaseTrust;
+        return S_OK;
+    }
+    STDMETHODIMP SetProperties(ABI::Windows::Foundation::Collections::IPropertySet *) override { return S_OK; }
 
     // IMFTransform: one input, one output.
     STDMETHODIMP GetStreamLimits(DWORD *inMin, DWORD *inMax, DWORD *outMin, DWORD *outMax) override
@@ -610,6 +637,58 @@ public:
 };
 
 static Factory TheFactory;
+
+class ActivationFactory final : public IActivationFactory {
+public:
+    STDMETHODIMP QueryInterface(REFIID iid, void **out) override
+    {
+        if (!out) return E_POINTER;
+        if (iid == __uuidof(IUnknown) || iid == __uuidof(IInspectable) || iid == __uuidof(IActivationFactory)) {
+            *out = static_cast<IActivationFactory *>(this);
+            return S_OK;
+        }
+        *out = nullptr;
+        return E_NOINTERFACE;
+    }
+    STDMETHODIMP_(ULONG) AddRef() override { return 2; }
+    STDMETHODIMP_(ULONG) Release() override { return 1; }
+    STDMETHODIMP GetIids(ULONG *count, IID **iids) override
+    {
+        if (!count || !iids) return E_POINTER;
+        *count = 0;
+        *iids = nullptr;
+        return S_OK;
+    }
+    STDMETHODIMP GetRuntimeClassName(HSTRING *name) override { return WindowsCreateString(L"Pi5HevcDecMft", 13, name); }
+    STDMETHODIMP GetTrustLevel(TrustLevel *level) override
+    {
+        if (!level) return E_POINTER;
+        *level = BaseTrust;
+        return S_OK;
+    }
+    STDMETHODIMP ActivateInstance(IInspectable **instance) override
+    {
+        if (!instance) return E_POINTER;
+        *instance = nullptr;
+        Decoder *decoder = new (std::nothrow) Decoder();
+        if (!decoder) return E_OUTOFMEMORY;
+        *instance = static_cast<ABI::Windows::Media::IMediaExtension *>(decoder); /* the caller owns the first reference */
+        return S_OK;
+    }
+};
+
+static ActivationFactory TheActivation;
+
+STDAPI DllGetActivationFactory(HSTRING classId, IActivationFactory **factory)
+{
+    if (!classId || !factory) return E_INVALIDARG;
+    *factory = nullptr;
+    UINT32 length = 0;
+    const wchar_t *text = WindowsGetStringRawBuffer(classId, &length);
+    if (length != 13 || !text || wcsncmp(text, L"Pi5HevcDecMft", 13)) return CLASS_E_CLASSNOTAVAILABLE;
+    *factory = &TheActivation;
+    return S_OK;
+}
 
 STDAPI DllGetClassObject(REFCLSID clsid, REFIID iid, void **out)
 {
