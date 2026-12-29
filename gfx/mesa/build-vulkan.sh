@@ -52,6 +52,7 @@ if [ -f "$dll" ]; then
     cp "$dll" "$work/vkout/"
     cp "$work/buildvk/src/broadcom/vulkan/libvulkan_broadcom.pdb" "$work/vkout/" 2>/dev/null || true
     $zig cc -target aarch64-windows-gnu -O1 -I"$work/src/include" "$here/vktest.c" -o "$work/vkout/vktest.exe"
+    $zig cc -target aarch64-windows-gnu -O1 -I"$work/src/include" "$here/vkclear.c" -o "$work/vkout/vkclear.exe"
     cat > "$work/vkout/pi5_icd.json" <<'JSON'
 { "file_format_version": "1.0.0", "ICD": { "library_path": ".\\libvulkan_broadcom.dll", "api_version": "1.3.0" } }
 JSON
