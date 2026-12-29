@@ -464,17 +464,32 @@ static int submit_csd(const struct drm_v3d_submit_csd *a)
     return run_packet(&p, "compute job");
 }
 
-/* The TFU registers are passed through. Raster layouts only: the kernel driver derives the
- * stride registers from pitches. */
+/* Bytes per texel for the TFU output type (the "Texture Data Format" value in ICFG bits 16..22). The pitches in
+ * the packet are in bytes, while the TFU stride registers count texels. */
+static unsigned tfu_cpp(unsigned otype)
+{
+    switch (otype) {
+    case 0: case 1: case 27: case 96: case 97: return 1;
+    case 2: case 3: case 6: case 7: case 8: case 10: case 11: case 16: case 21: case 28: case 98: case 99:
+    case 102: case 103: case 115: return 2;
+    case 14: case 15: case 18: case 30: case 106: case 107: case 110: case 111: return 8;
+    case 31: case 112: case 113: return 16;
+    default: return 4;
+    }
+}
+
+/* The TFU registers are passed through; the stride registers become byte pitches using the texel size. */
 static int submit_tfu(const struct drm_v3d_submit_tfu *a)
 {
     VC7_CMD_PACKET p = {0};
+    const unsigned cpp = tfu_cpp((a->icfg >> 16) & 0x7F);
     p.Opcode = Vc7CmdTfuBlit;
     p.u.TfuBlit.SrcGpuVa = a->iia; p.u.TfuBlit.DstGpuVa = a->ioa;
     p.u.TfuBlit.WidthPx = a->ios & 0xFFFF; p.u.TfuBlit.HeightPx = a->ios >> 16;
-    p.u.TfuBlit.SrcPitchBytes = a->iis * 4; p.u.TfuBlit.IcfgFormat = a->icfg;
-    if (a->v71.ioc & 0xF000) { p.u.TfuBlit.IocFormat = a->v71.ioc; p.u.TfuBlit.DstPitchBytes = p.u.TfuBlit.WidthPx * 4; }
-    else { p.u.TfuBlit.IocFormat = a->v71.ioc & 0xFFFF; p.u.TfuBlit.DstPitchBytes = (a->v71.ioc >> 16) * 4; }
+    p.u.TfuBlit.SrcPitchBytes = a->iis * cpp; p.u.TfuBlit.IcfgFormat = a->icfg;
+    if (a->v71.ioc & 0xF000) { p.u.TfuBlit.IocFormat = a->v71.ioc; p.u.TfuBlit.DstPitchBytes = p.u.TfuBlit.WidthPx * cpp; }
+    else { p.u.TfuBlit.IocFormat = a->v71.ioc & 0xFFFF; p.u.TfuBlit.DstPitchBytes = (a->v71.ioc >> 16) * cpp; }
+    if (enabled("PI5_MESA_TRACE")) fprintf(stderr, "pi5: tfu otype %u cpp %u iis %u ioc %x icfg %x\n", (a->icfg >> 16) & 0x7F, cpp, a->iis, a->v71.ioc, a->icfg);
     if (a->iua > a->iia) p.u.TfuBlit.IuaOffset = a->iua - a->iia;
     p.u.TfuBlit.SrcBytesOverride = span_from(a->iia, 64u << 20);
     p.u.TfuBlit.DstBytesOverride = span_from(a->ioa, 64u << 20);
