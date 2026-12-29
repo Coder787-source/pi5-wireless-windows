@@ -13,22 +13,27 @@
 > - Not affiliated with Microsoft, Raspberry Pi, or the authors of the projects
 >   it builds on.
 
-## Current state (27 December 2026)
+## Current state (29 December 2026)
 
-This list is newer than the notes below it.
+This list is newer than the notes below it. Everything here was tried on one Pi 5
+(8 GB) running Windows 11 ARM64 from NVMe, and nowhere else.
 
 | Part | On the test Pi 5 |
 | --- | --- |
 | Windows 11 from an NVMe SSD | Starts, using a patched driver that is not included here |
-| Wi-Fi | Works, but can be slow and drop out |
+| Wi-Fi (this repo's driver) | Works on 5 GHz Wi-Fi 5; about 91 Mbps down and 40 up in one test |
+| Graphics driver | [RasPutWin](https://github.com/jay0lee/rasputwin)'s driver, installed over the top. Browsers report hardware-accelerated WebGL, WebGPU and video decode |
+| Vulkan (Mesa v3dv, `gfx/mesa`) | Experimental. Image/buffer copies, a drawn triangle and a compute shader gave correct results, and frames can be shown in a window. Only registered by hand; slow window output; Edge's Vulkan path rejects it; PPSSPP starts with it but is not yet checked on a game |
 | HDMI sound | Works on the one monitor tried |
-| Bluetooth, Ethernet | Not tested yet |
-| Graphics | In progress. Mesa's Pi driver has drawn a test triangle; apps and browsers can't use it yet |
+| Fan, temperatures, watchdog, RP1 PWM/ADC/I2S | Drivers written; fan curve and PerfMon readings work; the rest are basic |
+| Hardware H.265 decode | Works through our own Media Foundation decoder; Microsoft Store apps can't use it yet |
+| Bluetooth | Connects, then drops. Paused |
+| Ethernet, PIO, camera | Not tested, not possible with current firmware, and dropped, respectively |
 
-Newer work is on the `wifi-fix` branch. The `mesa-test-bin` branch holds
-throwaway test files, not something to install. The experimental Mesa interface
-in the graphics driver is off by default: turning it on lets any program on the
-PC send unchecked commands to the GPU.
+Newer work is on this branch's history; older throwaway test files are on the
+`mesa-test-bin` branch and are not something to install. The experimental Mesa
+interface in our own graphics driver is off by default: turning it on lets any
+program on the PC send unchecked commands to the GPU.
 
 This package gets the Pi 5's CYW43455 chip working in Windows by joining two
 existing open-source ports with a firmware patch for the Pi 5.
