@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
   push:
     branches: [main, wifi-fix]
-    paths: ["gfx/mesa/build-vulkan.sh", ".github/workflows/mesa-vulkan.yml"]
+    paths: ["gfx/mesa/**", ".github/workflows/mesa-vulkan.yml"]
 permissions:
   contents: read
 jobs:
@@ -51,4 +51,4 @@ jobs:
         with:
           name: pi5-vulkan
           if-no-files-found: warn
-          path: ${{ runner.temp }}/mesa/buildvk/src/broadcom/vulkan
+          path: ${{ runner.temp }}/mesa/vkout

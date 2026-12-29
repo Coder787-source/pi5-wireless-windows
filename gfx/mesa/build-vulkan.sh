@@ -15,8 +15,11 @@ if [ ! -d "$work/src" ]; then
     git clone -q https://github.com/arehnman/virtio-win-mesa.git "$work/src"
     git -C "$work/src" checkout -q 76c095b
     git -C "$work/src" apply --whitespace=nowarn "$here/mesa-windows-v3d.patch"
+    git -C "$work/src" apply --whitespace=nowarn "$here/mesa-v3dv-windows.patch"
+    git clone -q --depth 1 --branch v1.619.1 https://github.com/microsoft/DirectX-Headers.git "$work/src/subprojects/DirectX-Headers-1.0"
     git clone -q --depth 1 --branch v1.3.1 https://github.com/madler/zlib.git "$work/zlib"
 fi
+cp "$here/pi5_drm.c" "$here/pi5_drm_vk.c" "$here/pi5_vk_stubs.c" "$here/mesa-abi.h" "$here/pi5_winsys.h" "$work/src/src/broadcom/vulkan/"
 rm -rf "$work/winshim" && cp -r "$here/winshim" "$work/winshim"
 cp "$work/zlib/zlib.h" "$work/zlib/zconf.h" "$work/winshim/"
 rm -rf "$work/zobj" && mkdir "$work/zobj"
@@ -43,3 +46,13 @@ sed -e "s|/home/claude/work/mesa/winshim|$work/winshim|g" \
 # Everything that can be built; -k 0 keeps going so one run lists every failure.
 ninja -C "$work/buildvk" -k 0 src/broadcom/vulkan/libvulkan_broadcom.dll || ninja -C "$work/buildvk" -k 0 || true
 find "$work/buildvk" -name 'libvulkan_broadcom*' -o -name 'vulkan_broadcom*' | head
+dll="$work/buildvk/src/broadcom/vulkan/libvulkan_broadcom.dll"
+mkdir -p "$work/vkout"
+if [ -f "$dll" ]; then
+    cp "$dll" "$work/vkout/"
+    cp "$work/buildvk/src/broadcom/vulkan/libvulkan_broadcom.pdb" "$work/vkout/" 2>/dev/null || true
+    $zig cc -target aarch64-windows-gnu -O1 -I"$work/src/include" "$here/vktest.c" -o "$work/vkout/vktest.exe"
+    cat > "$work/vkout/pi5_icd.json" <<'JSON'
+{ "file_format_version": "1.0.0", "ICD": { "library_path": ".\\libvulkan_broadcom.dll", "api_version": "1.3.0" } }
+JSON
+fi

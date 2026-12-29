@@ -193,6 +193,14 @@ static int get_param(struct drm_v3d_get_param *a)
     case DRM_V3D_PARAM_V3D_CORE0_IDENT1: a->value = core_ident[1]; return 0;
     case DRM_V3D_PARAM_V3D_CORE0_IDENT2: a->value = core_ident[2]; return 0;
     case DRM_V3D_PARAM_GLOBAL_RESET_COUNTER: errno = EINVAL; return -1;
+#ifdef PI5_VULKAN
+    /* v3dv insists on these. Rendering jobs go through SUBMIT_CL; the others are not
+     * carried to the kernel driver yet and fail when used. */
+    case DRM_V3D_PARAM_SUPPORTS_TFU:
+    case DRM_V3D_PARAM_SUPPORTS_CSD:
+    case DRM_V3D_PARAM_SUPPORTS_CACHE_FLUSH:
+    case DRM_V3D_PARAM_SUPPORTS_MULTISYNC_EXT: a->value = 1; return 0;
+#endif
     default: a->value = 0; return 0;
     }
 }
