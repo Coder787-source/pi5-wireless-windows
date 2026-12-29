@@ -1,8 +1,8 @@
 diff --git a/cyw-bluetooth/device.c b/cyw-bluetooth/device.c
-index b542963..79f5ce6 100644
+index b542963..f29beb0 100644
 --- a/cyw-bluetooth/device.c
 +++ b/cyw-bluetooth/device.c
-@@ -16,6 +16,20 @@ static VOID BtDelay(ULONG Milliseconds)
+@@ -16,6 +16,21 @@ static VOID BtDelay(ULONG Milliseconds)
      delay.QuadPart = -10000LL * Milliseconds;
      (void)KeDelayExecutionThread(KernelMode, FALSE, &delay);
  }
@@ -11,6 +11,7 @@ index b542963..79f5ce6 100644
 +static ULONG g_Scan[8];    /* per candidate baud: step<<24 | received count<<16 | last two bytes */
 +static ULONG g_Trace[8];   /* 0 step, 1 status, 2 transferred, 3 offset, 4 opcode, 5 bytes received, 6 type byte, 7 reserved */
 +static UCHAR g_Rx[32];     /* last 32 bytes received */
++static ULONG g_Extra[24];  /* 0-1 pin read-back low/high, 2-3 modem status after power-up/before scan, 4-5 read status, 8-15 SET_BAUD status per candidate, 16-23 command status per candidate */
 +static VOID BtRxNote(const UCHAR *data, ULONG length)
 +{
 +    ULONG i;
@@ -23,7 +24,7 @@ index b542963..79f5ce6 100644
  VOID BtCheckpoint(PFDO_EXTENSION c, ULONG Stage, NTSTATUS Status)
  {
      WDFKEY key;
-@@ -27,6 +41,14 @@ VOID BtCheckpoint(PFDO_EXTENSION c, ULONG Stage, NTSTATUS Status)
+@@ -27,6 +42,18 @@ VOID BtCheckpoint(PFDO_EXTENSION c, ULONG Stage, NTSTATUS Status)
      if (NT_SUCCESS(WdfDeviceOpenRegistryKey(c->WdfDevice, PLUGPLAY_REGKEY_DEVICE,
          KEY_SET_VALUE, WDF_NO_OBJECT_ATTRIBUTES, &key))) {
          (void)WdfRegistryAssignValue(key, &name, REG_BINARY, sizeof(data), data);
@@ -35,10 +36,14 @@ index b542963..79f5ce6 100644
 +            RtlCopyMemory(trace + sizeof(g_Trace) + sizeof(g_Rx), g_Scan, sizeof(g_Scan));
 +            (void)WdfRegistryAssignValue(key, &traceName, REG_BINARY, sizeof(trace), trace);
 +        }
++        {
++            DECLARE_CONST_UNICODE_STRING(extraName, L"BluetoothTrace2");
++            (void)WdfRegistryAssignValue(key, &extraName, REG_BINARY, sizeof(g_Extra), g_Extra);
++        }
          WdfRegistryClose(key);
      }
      DoTrace(LEVEL_INFO, TFLAG_IO, ("Stage %lu status %!STATUS! firmware commands %lu",
-@@ -45,7 +67,7 @@ static NTSTATUS BtIoctl(WDFIOTARGET Target, ULONG Code, PVOID Input, ULONG Lengt
+@@ -45,7 +72,7 @@ static NTSTATUS BtIoctl(WDFIOTARGET Target, ULONG Code, PVOID Input, ULONG Lengt
  static NTSTATUS BtTransfer(WDFIOTARGET Target, BOOLEAN Write, PUCHAR Buffer, ULONG Length)
  {
      ULONG offset = 0;
@@ -47,7 +52,7 @@ index b542963..79f5ce6 100644
      while (offset < Length) {
          ULONG_PTR transferred = 0;
          WDF_MEMORY_DESCRIPTOR memory;
-@@ -60,8 +82,9 @@ static NTSTATUS BtTransfer(WDFIOTARGET Target, BOOLEAN Write, PUCHAR Buffer, ULO
+@@ -60,8 +87,9 @@ static NTSTATUS BtTransfer(WDFIOTARGET Target, BOOLEAN Write, PUCHAR Buffer, ULO
              WdfIoTargetSendReadSynchronously(Target, NULL, &memory, NULL, &options, &transferred);
          DoTrace(LEVEL_VERBOSE, TFLAG_IO, ("Transfer write %u length %lu offset %lu returned %Iu status %!STATUS!",
              Write, Length, offset, transferred, status));
@@ -59,7 +64,7 @@ index b542963..79f5ce6 100644
          offset += (ULONG)transferred;
      }
      return STATUS_SUCCESS;
-@@ -75,13 +98,16 @@ static NTSTATUS BtCommand(WDFIOTARGET Target, const UCHAR *Command, ULONG Length
+@@ -75,13 +103,16 @@ static NTSTATUS BtCommand(WDFIOTARGET Target, const UCHAR *Command, ULONG Length
      NTSTATUS status;
      if (Length < 3 || Length > 258 || Length != (ULONG)Command[2] + 3)
          return STATUS_INVALID_PARAMETER;
@@ -77,7 +82,7 @@ index b542963..79f5ce6 100644
      status = BtTransfer(Target, FALSE, Event, 2);
      if (!NT_SUCCESS(status)) return status;
      status = BtTransfer(Target, FALSE, Event + 2, Event[1]);
-@@ -92,7 +118,7 @@ static NTSTATUS BtCommand(WDFIOTARGET Target, const UCHAR *Command, ULONG Length
+@@ -92,7 +123,7 @@ static NTSTATUS BtCommand(WDFIOTARGET Target, const UCHAR *Command, ULONG Length
          Event[1] >= 3 ? Event[4] : 0, Event[1] >= 2 ? Event[3] : 0,
          Event[1] >= 4 ? Event[5] : 0));
      if (Event[0] != 0x0e || Event[1] < 4 || Event[3] != Command[0] ||
@@ -86,7 +91,64 @@ index b542963..79f5ce6 100644
      return STATUS_SUCCESS;
  }
  static NTSTATUS BtIdentity(PFDO_EXTENSION c)
-@@ -203,7 +229,25 @@ BOOLEAN DeviceInitialize(PFDO_EXTENSION c, WDFIOTARGET Target, WDFREQUEST Reques
+@@ -129,6 +160,29 @@ static NTSTATUS BtPin(PFDO_EXTENSION c, UCHAR Value)
+     return WdfIoTargetSendIoctlSynchronously(c->IoTargetGPIO, NULL, IOCTL_GPIO_WRITE_PINS,
+         &value, &value, &options, NULL);
+ }
++static ULONG BtPinRead(PFDO_EXTENSION c)
++{
++    UCHAR value = 0xEE;
++    WDF_MEMORY_DESCRIPTOR out;
++    WDF_REQUEST_SEND_OPTIONS options;
++    NTSTATUS status;
++    WDF_MEMORY_DESCRIPTOR_INIT_BUFFER(&out, &value, sizeof(value));
++    WDF_REQUEST_SEND_OPTIONS_INIT(&options, WDF_REQUEST_SEND_OPTION_TIMEOUT);
++    WDF_REQUEST_SEND_OPTIONS_SET_TIMEOUT(&options, WDF_REL_TIMEOUT_IN_SEC(3));
++    status = WdfIoTargetSendIoctlSynchronously(c->IoTargetGPIO, NULL, IOCTL_GPIO_READ_PINS,
++        NULL, &out, &options, NULL);
++    /* low byte: pin level (0xEE = not read), next byte: status low bits */
++    return (ULONG)value | ((ULONG)(status & 0xffff) << 8);
++}
++static ULONG BtModem(WDFIOTARGET Target)
++{
++    ULONG modem = 0xDEAD0000;
++    WDF_MEMORY_DESCRIPTOR out;
++    NTSTATUS status;
++    WDF_MEMORY_DESCRIPTOR_INIT_BUFFER(&out, &modem, sizeof(modem));
++    status = WdfIoTargetSendIoctlSynchronously(Target, NULL, IOCTL_SERIAL_GET_MODEMSTATUS, NULL, &out, NULL, NULL);
++    return NT_SUCCESS(status) ? modem : (0xDEAD0000 | (status & 0xffff));
++}
+ _Use_decl_annotations_
+ NTSTATUS DeviceEnable(WDFDEVICE Device, BOOLEAN Enabled)
+ {
+@@ -147,7 +201,7 @@ NTSTATUS DeviceEnable(WDFDEVICE Device, BOOLEAN Enabled)
+         WDF_OBJECT_ATTRIBUTES_INIT(&attributes); attributes.ParentObject = Device;
+         status = WdfIoTargetCreate(Device, &attributes, &c->IoTargetGPIO);
+         if (!NT_SUCCESS(status)) return status;
+-        WDF_IO_TARGET_OPEN_PARAMS_INIT_OPEN_BY_NAME(&open, &name, GENERIC_WRITE);
++        WDF_IO_TARGET_OPEN_PARAMS_INIT_OPEN_BY_NAME(&open, &name, GENERIC_READ | GENERIC_WRITE);
+         status = WdfIoTargetOpen(c->IoTargetGPIO, &open);
+         if (!NT_SUCCESS(status)) {
+             WdfObjectDelete(c->IoTargetGPIO); c->IoTargetGPIO = NULL; return status;
+@@ -161,13 +215,17 @@ NTSTATUS DeviceEnable(WDFDEVICE Device, BOOLEAN Enabled)
+         status = BtIoctl(c->IoTargetSerial, IOCTL_SERIAL_SET_HANDFLOW, &flow, sizeof(flow));
+         if (!NT_SUCCESS(status)) return status;
+     }
++    g_Extra[4] = BtPinRead(c);
+     status = BtPin(c, 0);
+     if (!NT_SUCCESS(status)) return status;
+     BtDelay(50);
++    g_Extra[0] = BtPinRead(c);
+     if (Enabled) {
+         status = BtPin(c, 1);
+         if (NT_SUCCESS(status)) {
+             BtDelay(150);
++            g_Extra[1] = BtPinRead(c);
++            g_Extra[2] = BtModem(c->IoTargetSerial);
+             flow.FlowReplace = SERIAL_RTS_HANDSHAKE;
+             status = BtIoctl(c->IoTargetSerial, IOCTL_SERIAL_SET_HANDFLOW, &flow, sizeof(flow));
+         }
+@@ -203,7 +261,28 @@ BOOLEAN DeviceInitialize(PFDO_EXTENSION c, WDFIOTARGET Target, WDFREQUEST Reques
      status = BtIoctl(Target, IOCTL_SERIAL_SET_TIMEOUTS, &timeouts, sizeof(timeouts)); if (!NT_SUCCESS(status)) goto Done;
      status = BtIoctl(Target, IOCTL_SERIAL_PURGE, &purge, sizeof(purge)); if (!NT_SUCCESS(status)) goto Done;
      stage = 50; BtCheckpoint(c, stage, STATUS_PENDING);
@@ -99,10 +161,13 @@ index b542963..79f5ce6 100644
 +        for (n = 0; n < RTL_NUMBER_OF(candidates); ++n) {
 +            SERIAL_BAUD_RATE trial = { candidates[n] };
 +            ULONG clear = SERIAL_PURGE_RXCLEAR | SERIAL_PURGE_TXCLEAR;
-+            if (!NT_SUCCESS(BtIoctl(Target, IOCTL_SERIAL_SET_BAUD_RATE, &trial, sizeof(trial)))) continue;
++            g_Extra[8 + n] = (ULONG)BtIoctl(Target, IOCTL_SERIAL_SET_BAUD_RATE, &trial, sizeof(trial));
++            if (!NT_SUCCESS((NTSTATUS)g_Extra[8 + n])) continue;
++            if (n == 0) g_Extra[3] = BtModem(Target);
 +            (void)BtIoctl(Target, IOCTL_SERIAL_PURGE, &clear, sizeof(clear));
 +            BtDelay(50);
-+            if (NT_SUCCESS(BtCommand(Target, reset, sizeof(reset), event, &size))) { found = candidates[n]; break; }
++            g_Extra[16 + n] = (ULONG)BtCommand(Target, reset, sizeof(reset), event, &size);
++            if (NT_SUCCESS((NTSTATUS)g_Extra[16 + n])) { found = candidates[n]; break; }
 +            g_Scan[n] = (g_Trace[0] << 24) | ((g_Trace[5] & 0xff) << 16) | (g_Rx[sizeof(g_Rx) - 2] << 8) | g_Rx[sizeof(g_Rx) - 1];
 +        }
 +        g_TransferTimeout = 30000000ULL;
