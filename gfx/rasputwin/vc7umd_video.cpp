@@ -148,6 +148,7 @@ static void Vc7VideoDecodeFrame(VC7_VID_DECODER *d)
     r = g_bridge.Frame(d->Bridge, d->Buf[0].Data, d->Buf[1].Size ? d->Buf[1].Data : NULL, d->Buf[2].Data, d->Buf[2].Size,
                        d->Buf[3].Data, d->Buf[3].Size, base + (size_t)layer * d->Out->Slice, res->RowPitch, res->Height);
     UnlockRes(d->Dev, res, took);
+    ++res->VideoSerial;
     if (r) Log("frame %u: decode failed (%d)", d->Frames, r);
 }
 
@@ -166,7 +167,7 @@ extern "C" BOOL Vc7VideoCopyPlanar(VC7_UMD_DEVICE *dev, VC7_UMD_RESOURCE *dst, U
             BOOL tookSrc, tookDst;
             BYTE *from = LockRes(dev, src, &tookSrc);
             BYTE *to = LockRes(dev, dst, &tookDst);
-            if (from && to) memcpy(to + dstSub * layer, from + srcSub * layer, (size_t)layer);
+            if (from && to) { memcpy(to + dstSub * layer, from + srcSub * layer, (size_t)layer); ++dst->VideoSerial; }
             UnlockRes(dev, dst, tookDst);
             UnlockRes(dev, src, tookSrc);
         }
@@ -208,6 +209,7 @@ extern "C" BOOL Vc7VideoCopyPlanarRegion(VC7_UMD_DEVICE *dev, VC7_UMD_RESOURCE *
             memcpy(dY + (size_t)(dy + y) * dp + (size_t)dx * bps, sY + (size_t)(t + y) * sp + (size_t)l * bps, bytes);
         for (UINT y = 0; y < h / 2; ++y)
             memcpy(dUV + (size_t)(dy / 2 + y) * dp + (size_t)dx * bps, sUV + (size_t)(t / 2 + y) * sp + (size_t)l * bps, bytes);
+        ++dst->VideoSerial;
     }
     UnlockRes(dev, dst, tookDst);
     UnlockRes(dev, src, tookSrc);

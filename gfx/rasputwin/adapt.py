@@ -59,7 +59,7 @@ for name in ("pi5_gpu.c", "pi5vc7gpu.h"):
     shutil.copy(here / name, root / "drivers/vc7km" / name)
 
 edit("drivers/vc7km/vc7km.inf",
-     ("DriverVer   = 12/28/2026,0.3.8.5", "DriverVer   = 12/29/2026,0.3.8.13"),
+     ("DriverVer   = 12/28/2026,0.3.8.5", "DriverVer   = 12/30/2026,0.3.8.14"),
      ("%Vc7Km.DeviceDesc% = Vc7Km_Install, ACPI\\VEN_BRCM&DEV_2720\n", ""),
      ("Vc7Km_Install, ACPI\\BRCM2720", "Vc7Km_Install, ACPI\\RPI1001"),
      ("%ManufacturerName% = Standard,NTARM64.10.0...16299", "%ManufacturerName% = Standard,NTARM64.10.0...25319"),
@@ -163,6 +163,34 @@ edit("umd/vc7umd11/vc7umd_adapter.cpp",
       "            D3D11DDI_ENCODE_3DPIPELINESUPPORT_CAP(D3D11DDI_3DPIPELINELEVEL_10_1);\n"
       "        if (Vc7VideoReportsLevel11()) caps->Caps |= D3D11DDI_ENCODE_3DPIPELINESUPPORT_CAP(D3D11DDI_3DPIPELINELEVEL_11_0);\n"
       "        return S_OK;\n"))
+
+# Sampling decoded video surfaces (one tiled copy per plane view; see vc7umd_videosrv.inc).
+shutil.copy(here / "vc7umd_videosrv.inc", root / "umd/vc7umd11" / "vc7umd_videosrv.inc")
+edit("umd/vc7umd11/vc7umd11.h",
+     ("    BOOL                   IsLinear;          /* TRUE = Vc7LayoutLinear, FALSE = Vc7LayoutUif */\n",
+      "    BOOL                   IsLinear;          /* TRUE = Vc7LayoutLinear, FALSE = Vc7LayoutUif */\n"
+      "    UINT64                 VideoSerial;       /* counts writes to a video surface */\n"),
+     ("    BOOL                   IsStencilView;     /* TRUE for DXGI_FORMAT_X32_TYPELESS_G8X24_UINT */\n",
+      "    BOOL                   IsStencilView;     /* TRUE for DXGI_FORMAT_X32_TYPELESS_G8X24_UINT */\n"
+      "    VC7_UMD_BO             VidBo;             /* tiled copy of one plane of a video surface */\n"
+      "    VC7_IMAGE_LAYOUT       VidLayout;\n"
+      "    UINT64                 VidSerial;\n"
+      "    BOOL                   VidValid;\n"
+      "    BOOL                   VidUsed;\n"))
+edit("umd/vc7umd11/vc7umd_draw.cpp",
+     ("static BOOL RefreshSrvTextureState(VC7_UMD_DEVICE *Dev, VC7_UMD_SRV *Srv)\n{\n",
+      "#include \"vc7umd_videosrv.inc\"\n\nstatic BOOL RefreshSrvTextureState(VC7_UMD_DEVICE *Dev, VC7_UMD_SRV *Srv)\n{\n"
+      "    if (Srv && Srv->Resource && Srv->Dimension == D3D10DDIRESOURCE_TEXTURE2D &&\n"
+      "        Vc7UmdIsPlanarVideoFormat(Srv->Resource->DxgiFormat)) {\n"
+      "        return RefreshVideoSrv(Dev, Srv);\n    }\n"))
+edit("umd/vc7umd11/vc7umd_resource.cpp",
+     ("extern \"C\" VOID APIENTRY Vc7DestroyShaderResourceView(\n    D3D10DDI_HDEVICE hDevice, D3D10DDI_HSHADERRESOURCEVIEW hView)\n{\n"
+      "    VC7_UMD_DEVICE *dev = (VC7_UMD_DEVICE *)hDevice.pDrvPrivate;\n    VC7_UMD_SRV *srv = (VC7_UMD_SRV *)hView.pDrvPrivate;\n",
+      "extern \"C\" VOID APIENTRY Vc7DestroyShaderResourceView(\n    D3D10DDI_HDEVICE hDevice, D3D10DDI_HSHADERRESOURCEVIEW hView)\n{\n"
+      "    VC7_UMD_DEVICE *dev = (VC7_UMD_DEVICE *)hDevice.pDrvPrivate;\n    VC7_UMD_SRV *srv = (VC7_UMD_SRV *)hView.pDrvPrivate;\n"
+      "    if (srv && srv->VidValid && dev && dev->Magic == VC7_UMD_DEVICE_MAGIC) {\n"
+      "        if (srv->VidUsed) (void)Vc7UmdFlushCommandStream(dev, TRUE);\n"
+      "        Vc7UmdBoDestroy(dev, &srv->VidBo);\n        srv->VidValid = FALSE;\n    }\n"))
 
 edit("umd/vc7umd11/vc7umd_device.cpp",
      ("extern \"C\" HRESULT APIENTRY Vc7CreateDevice(\n    D3D10DDI_HADAPTER hAdapter,\n",
