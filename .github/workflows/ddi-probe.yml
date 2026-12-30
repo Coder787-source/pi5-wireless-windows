@@ -19,15 +19,12 @@ jobs:
             curl -sfL -o $id.nupkg $base/$v/microsoft.windows.$id.$v.nupkg
             unzip -q $id.nupkg 'c/Include/*' -d $id
           done
-      - name: Print the sub-object ids
+      - name: Print format and resource details
         run: |
           H=$(ls wdk.arm64/c/Include/10.0.*/um/d3d10umddi.h)
-          grep -n -i 'subdevice\|subobject\|_VIDEO_FUNCTIONS\|D3D11_1DDI_DEVICEFUNCS_\|DDI_HT_' $H | head -60
-          echo ==ENUM; grep -n -B3 -A30 'D3D11DDI_.*SUB' $H | head -90
-          echo ==RETRIEVE; sed -n 7090,7110p $H
-          echo ==CREATEVIDEODECODER; grep -n 'D3D11_1DDIARG_CREATEVIDEODECODER$' -B2 -A12 $H | head -40
-          grep -n 'typedef struct D3D11_1DDIARG_CREATEVIDEODECODER' -A10 $H | head -30
-          echo ==BUFTYPE; grep -n 'D3D11_1DDI_VIDEO_DECODER_BUFFER_TYPE' -B2 -A14 $H | head -40
-          echo ==PRIVATEDATA; grep -n 'typedef struct D3D11_1DDIARG_CREATEVIDEODECODER\b' -A12 $H | head
-          echo ==SDK; grep -n 'DXVA_PicEntry_HEVC' -B1 -A12 sdk.cpp/c/Include/10.0.26100.0/um/dxva.h | head -30
-          grep -n 'DXVA_ModeHEVC_VLD_Main\|DXVA_ModeHEVC_VLD_Main10' sdk.cpp/c/Include/10.0.26100.0/um/*.h | head -5
+          echo ==FORMATSUPPORT; grep -n 'FORMAT_SUPPORT_' $H | head -80
+          echo ==MIPINFO; grep -n 'typedef struct D3D10DDI_MIPINFO' -A12 $H
+          echo ==CREATERESOURCE; sed -n 2159,2192p $H
+          echo ==CAPS; grep -n 'D3D11_1DDI_.*CAPS\|VIDEO.*CAPS\|D3D11DDICAPS_' $H | head -30
+          echo ==VP; grep -n 'typedef struct D3D11_1DDIARG_CREATEVIDEOPROCESSOR\b' -A8 $H; grep -n 'typedef struct D3D11_1DDIARG_VIDEOPROCESSORBLT\|typedef struct D3D11_1DDI_VIDEO_PROCESSOR_STREAM\b' -A25 $H | head -70
+          grep -n 'PFND3D11_1DDI_VIDEOPROCESSORBLT\|PFND3D11_1DDI_CHECKVIDEOPROCESSORFORMAT\|PFND3D11_1DDI_GETVIDEOPROCESSORCAPS\|PFND3D11_1DDI_CREATEVIDEOPROCESSOR\b\|PFND3D11_1DDI_CREATEVIDEOPROCESSORENUM\|PFND3D11_1DDI_CALCPRIVATEVIDEOPROCESSOR\|PFND3D11_1DDI_CALCPRIVATEVIDEOPROCESSORINPUTVIEWSIZE\|PFND3D11_1DDI_CREATEVIDEOPROCESSORINPUTVIEW\|PFND3D11_1DDI_CREATEVIDEOPROCESSOROUTPUTVIEW' -A2 $H | head -60
