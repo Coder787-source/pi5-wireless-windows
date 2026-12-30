@@ -20,6 +20,7 @@ struct VC7_VID_DECODER {
     UINT                 Width, Height;
     UINT                 Frames;
     VC7_VID_OUTPUT_VIEW *Out;
+    void                *Bridge;   /* pi5hevcbridge.dll decoder */
     VC7_VID_BUFFER       Buf[4];   /* picture parameters, quantisation matrix, slice control, bitstream */
 };
 

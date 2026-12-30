@@ -26,12 +26,6 @@ enum { kBufPicture = 1, kBufQMatrix = 5, kBufSliceControl = 6, kBufBitstream = 7
 
 #include "vc7umd_video.h"
 
-/* Stage C replaces this: hand the collected picture, slices and bitstream to the hardware decoder. */
-static void Vc7VideoDecodeFrame(VC7_VID_DECODER *d)
-{
-    (void)d;
-}
-
 static void Log(const char *fmt, ...)
 {
     char text[200];
@@ -84,9 +78,52 @@ static void UnlockRes(VC7_UMD_DEVICE *dev, VC7_UMD_RESOURCE *res, BOOL took)
     dev->KTCallbacks.pfnUnlock2Cb(dev->hRTDevice.handle, &ulk);
 }
 
+/* The decoder driver is reached through pi5hevcbridge.dll: this driver may not open devices itself. */
+typedef void *(WINAPI *PFN_OPEN)(void);
+typedef void (WINAPI *PFN_CLOSE)(void *);
+typedef int (WINAPI *PFN_FRAME)(void *, const void *, const void *, const void *, unsigned int, const void *,
+                                unsigned int, void *, unsigned int, unsigned int);
+
+static struct { PFN_OPEN Open; PFN_CLOSE Close; PFN_FRAME Frame; LONG State; } g_bridge;
+
+static BOOL BridgeAvailable(void)
+{
+    if (g_bridge.State == 0) {
+        HMODULE m = LoadLibraryExW(L"pi5hevcbridge.dll", NULL, LOAD_LIBRARY_SEARCH_SYSTEM32);
+        if (m) {
+            g_bridge.Open = (PFN_OPEN)GetProcAddress(m, "Pi5HevcOpen");
+            g_bridge.Close = (PFN_CLOSE)GetProcAddress(m, "Pi5HevcClose");
+            g_bridge.Frame = (PFN_FRAME)GetProcAddress(m, "Pi5HevcFrame");
+        }
+        g_bridge.State = (g_bridge.Open && g_bridge.Close && g_bridge.Frame) ? 2 : 1;
+    }
+    return g_bridge.State == 2;
+}
+
+/* Decodes the frame whose buffers were just collected into the output view's surface. */
+static void Vc7VideoDecodeFrame(VC7_VID_DECODER *d)
+{
+    VC7_UMD_RESOURCE *res;
+    BOOL took;
+    BYTE *base;
+    UINT rows, layer;
+    int r;
+    if (!d->Bridge || !d->Out || !d->Out->Res || d->Buf[0].Size == 0 || d->Buf[2].Size == 0 || d->Buf[3].Size == 0) return;
+    res = d->Out->Res;
+    base = LockRes(d->Dev, res, &took);
+    if (!base) { Log("frame %u: cannot reach the surface", d->Frames); return; }
+    rows = res->Height + (res->Height + 1) / 2;
+    layer = (UINT)(((UINT64)res->RowPitch * rows + 63u) & ~63ull);
+    r = g_bridge.Frame(d->Bridge, d->Buf[0].Data, d->Buf[1].Size ? d->Buf[1].Data : NULL, d->Buf[2].Data, d->Buf[2].Size,
+                       d->Buf[3].Data, d->Buf[3].Size, base + (size_t)layer * d->Out->Slice, res->RowPitch, res->Height);
+    UnlockRes(d->Dev, res, took);
+    if (r) Log("frame %u: decode failed (%d)", d->Frames, r);
+}
+
+
 /* ---- profiles and capabilities ---- */
 
-static VOID APIENTRY GetProfileCount(D3D10DDI_HDEVICE, UINT *pCount) { *pCount = Vc7VideoEnabled() ? 2 : 0; }
+static VOID APIENTRY GetProfileCount(D3D10DDI_HDEVICE, UINT *pCount) { *pCount = (Vc7VideoEnabled() && BridgeAvailable()) ? 2 : 0; }
 
 static VOID APIENTRY GetProfile(D3D10DDI_HDEVICE, UINT index, GUID *pGuid)
 {
@@ -142,6 +179,9 @@ static HRESULT APIENTRY CreateDecoder(D3D10DDI_HDEVICE hDevice, CONST D3D11_1DDI
     d->Dev = (VC7_UMD_DEVICE *)hDevice.pDrvPrivate;
     d->Main10 = IsEqualGUID(pArgs->Desc.Guid, kHevcMain10) ? TRUE : FALSE;
     if (!d->Main10 && !IsEqualGUID(pArgs->Desc.Guid, kHevcMain)) return E_INVALIDARG;
+    if (!BridgeAvailable()) return E_FAIL;
+    d->Bridge = g_bridge.Open();
+    if (!d->Bridge) return E_FAIL;
     d->Width = pArgs->Desc.SampleWidth;
     d->Height = pArgs->Desc.SampleHeight;
     Log("decoder created %ux%u %s", d->Width, d->Height, d->Main10 ? "Main10" : "Main");
@@ -151,6 +191,8 @@ static HRESULT APIENTRY CreateDecoder(D3D10DDI_HDEVICE hDevice, CONST D3D11_1DDI
 static VOID APIENTRY DestroyDecoder(D3D10DDI_HDEVICE, D3D11_1DDI_HDECODE hDecoder)
 {
     VC7_VID_DECODER *d = (VC7_VID_DECODER *)hDecoder.pDrvPrivate;
+    if (d->Bridge) g_bridge.Close(d->Bridge);
+    d->Bridge = NULL;
     for (int i = 0; i < 4; ++i) { free(d->Buf[i].Data); d->Buf[i].Data = NULL; }
     Log("decoder destroyed, %u frames", d->Frames);
 }

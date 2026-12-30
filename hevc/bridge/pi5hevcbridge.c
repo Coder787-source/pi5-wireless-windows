@@ -79,7 +79,7 @@ __declspec(dllexport) void WINAPI Pi5HevcReset(void *handle)
 /* Decodes one picture into the app's surface: luma rows, then chroma rows, pitch bytes apart,
  * the chroma starting at row surface_height. Returns 0 on success. */
 __declspec(dllexport) int WINAPI Pi5HevcFrame(void *handle, const void *picture, const void *qmatrix,
-                                              const void *slices, unsigned int slice_count,
+                                              const void *slices, unsigned int slice_bytes,
                                               const void *bitstream, unsigned int bitstream_bytes,
                                               void *surface, unsigned int pitch, unsigned int surface_height)
 {
@@ -100,7 +100,7 @@ __declspec(dllexport) int WINAPI Pi5HevcFrame(void *handle, const void *picture,
         b->picture_capacity = need;
     }
     result = dxvadec_frame(b->decoder, pic, (const DXVA_Qmatrix_HEVC *)qmatrix, (const DXVA_Slice_HEVC_Short *)slices,
-                           slice_count, (const unsigned char *)bitstream, bitstream_bytes, b->picture, b->picture_capacity, &w, &h);
+                           slice_bytes / (unsigned int)sizeof(DXVA_Slice_HEVC_Short), (const unsigned char *)bitstream, bitstream_bytes, b->picture, b->picture_capacity, &w, &h);
     if (result) return result;
     bytes_per_row = w * (pic->bit_depth_luma_minus8 ? 2u : 1u);
     if (bytes_per_row > pitch) bytes_per_row = pitch;
