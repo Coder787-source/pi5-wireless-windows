@@ -11,6 +11,7 @@
 
 #include "vc7umd11.h"
 #include <string.h>
+#include <wchar.h>
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -48,6 +49,33 @@ extern "C" BOOL Vc7VideoEnabled(void)
     if (s == 0) {
         char v[8];
         s = (GetEnvironmentVariableA("PI5_VIDEO_DECODE", v, sizeof(v)) && v[0] == '0') ? 1 : 2;
+        state = s;
+    }
+    return s == 2;
+}
+
+/* VLC's hardware decoder refuses any Direct3D device below feature level 11.0, though it only uses the
+ * device to decode and show pictures. So VLC alone is told 11.0. Every other program sees the real level.
+ * PI5_VIDEO_FL11=0 turns this off for a process; PI5_VIDEO_FL11=1 turns it on for a process. */
+extern "C" BOOL Vc7VideoReportsLevel11(void)
+{
+    static LONG state;   /* 0 unknown, 1 no, 2 yes */
+    LONG s = state;
+    if (s == 0) {
+        char v[8];
+        BOOL yes = FALSE;
+        if (GetEnvironmentVariableA("PI5_VIDEO_FL11", v, sizeof(v))) {
+            yes = v[0] == '1';
+        } else {
+            WCHAR path[MAX_PATH];
+            DWORD n = GetModuleFileNameW(NULL, path, MAX_PATH);
+            if (n > 0 && n < MAX_PATH) {
+                const WCHAR *name = path;
+                for (DWORD i = 0; i < n; ++i) if (path[i] == L'\\') name = path + i + 1;
+                yes = _wcsicmp(name, L"vlc.exe") == 0;
+            }
+        }
+        s = (yes && Vc7VideoEnabled()) ? 2 : 1;
         state = s;
     }
     return s == 2;

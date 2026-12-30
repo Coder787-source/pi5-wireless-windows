@@ -59,7 +59,7 @@ for name in ("pi5_gpu.c", "pi5vc7gpu.h"):
     shutil.copy(here / name, root / "drivers/vc7km" / name)
 
 edit("drivers/vc7km/vc7km.inf",
-     ("DriverVer   = 12/28/2026,0.3.8.5", "DriverVer   = 12/29/2026,0.3.8.12"),
+     ("DriverVer   = 12/28/2026,0.3.8.5", "DriverVer   = 12/29/2026,0.3.8.13"),
      ("%Vc7Km.DeviceDesc% = Vc7Km_Install, ACPI\\VEN_BRCM&DEV_2720\n", ""),
      ("Vc7Km_Install, ACPI\\BRCM2720", "Vc7Km_Install, ACPI\\RPI1001"),
      ("%ManufacturerName% = Standard,NTARM64.10.0...16299", "%ManufacturerName% = Standard,NTARM64.10.0...25319"),
@@ -154,6 +154,15 @@ edit("umd/vc7umd11/vc7umd_draw.cpp",
      ("    UINT32 srcMips = (src->MipLevels > 0u) ? src->MipLevels : 1u;\n",
       "    if (Vc7VideoCopyPlanarRegion(dev, dst, DstSubresource, DstX, DstY, src, SrcSubresource, pSrcBox)) return;\n"
       "    UINT32 srcMips = (src->MipLevels > 0u) ? src->MipLevels : 1u;\n"))
+
+edit("umd/vc7umd11/vc7umd_adapter.cpp",
+     ("extern \"C\" HRESULT APIENTRY Vc7GetSupportedVersions(\n",
+      "extern \"C\" BOOL Vc7VideoReportsLevel11(void);\n\n"
+      "extern \"C\" HRESULT APIENTRY Vc7GetSupportedVersions(\n"),
+     ("            D3D11DDI_ENCODE_3DPIPELINESUPPORT_CAP(D3D11DDI_3DPIPELINELEVEL_10_1);\n        return S_OK;\n",
+      "            D3D11DDI_ENCODE_3DPIPELINESUPPORT_CAP(D3D11DDI_3DPIPELINELEVEL_10_1);\n"
+      "        if (Vc7VideoReportsLevel11()) caps->Caps |= D3D11DDI_ENCODE_3DPIPELINESUPPORT_CAP(D3D11DDI_3DPIPELINELEVEL_11_0);\n"
+      "        return S_OK;\n"))
 
 edit("umd/vc7umd11/vc7umd_device.cpp",
      ("extern \"C\" HRESULT APIENTRY Vc7CreateDevice(\n    D3D10DDI_HADAPTER hAdapter,\n",
