@@ -15,12 +15,21 @@ typedef struct BRIDGE {
     size_t picture_capacity;
 } BRIDGE;
 
+static void Note(const char *text);
+static int Tracing;
+
 static int on_format(void *context, const H265_FORMAT *f)
 {
     BRIDGE *b = (BRIDGE *)context;
     PI5HEVC_SESSION_IN session = { f->width, f->height, f->slots, f->bit_depth };
     DWORD returned;
-    return DeviceIoControl(b->device, IOCTL_PI5HEVC_SESSION, &session, sizeof(session), NULL, 0, &returned, NULL) ? 0 : -1;
+    if (DeviceIoControl(b->device, IOCTL_PI5HEVC_SESSION, &session, sizeof(session), NULL, 0, &returned, NULL)) return 0;
+    if (Tracing) {
+        char text[160];
+        snprintf(text, sizeof(text), "session request failed: %ux%u, %u slots, %u-bit, error %lu", f->width, f->height, f->slots, f->bit_depth, GetLastError());
+        Note(text);
+    }
+    return -1;
 }
 
 static int on_decode(void *context, const void *job, size_t bytes)
@@ -29,8 +38,15 @@ static int on_decode(void *context, const void *job, size_t bytes)
     PI5HEVC_DECODE_OUT out;
     DWORD returned;
     memset(&out, 0, sizeof(out));
-    if (!DeviceIoControl(b->device, IOCTL_PI5HEVC_DECODE, (void *)job, (DWORD)bytes, &out, sizeof(out), &returned, NULL))
+    if (!DeviceIoControl(b->device, IOCTL_PI5HEVC_DECODE, (void *)job, (DWORD)bytes, &out, sizeof(out), &returned, NULL)) {
+        if (Tracing) { char text[96]; snprintf(text, sizeof(text), "decode request failed: %u bytes, error %lu", (unsigned)bytes, GetLastError()); Note(text); }
         return -1;
+    }
+    if (!out.Ok && Tracing) {
+        char text[128];
+        snprintf(text, sizeof(text), "hardware failed: phase %u, timeout %u, status 0x%x", out.Stage, out.TimedOut, out.Status);
+        Note(text);
+    }
     return out.Ok ? 0 : -1;
 }
 
@@ -38,7 +54,9 @@ static int on_read(void *context, const PI5HEVC_NV12_IN *in, void *data, size_t 
 {
     BRIDGE *b = (BRIDGE *)context;
     DWORD returned;
-    return DeviceIoControl(b->device, IOCTL_PI5HEVC_READ_NV12, (void *)in, sizeof(*in), data, (DWORD)bytes, &returned, NULL) ? 0 : -1;
+    if (DeviceIoControl(b->device, IOCTL_PI5HEVC_READ_NV12, (void *)in, sizeof(*in), data, (DWORD)bytes, &returned, NULL)) return 0;
+    if (Tracing) { char text[96]; snprintf(text, sizeof(text), "read request failed: %u bytes, error %lu", (unsigned)bytes, GetLastError()); Note(text); }
+    return -1;
 }
 
 __declspec(dllexport) void *WINAPI Pi5HevcOpen(void)
@@ -114,6 +132,7 @@ __declspec(dllexport) int WINAPI Pi5HevcFrame(void *handle, const void *picture,
     if (GetEnvironmentVariableA("PI5HEVC_TRACE", NULL, 0)) {
         char text[200];
         dxvadec_trace = Note;
+        Tracing = 1;
         snprintf(text, sizeof(text), "Pi5HevcFrame: pic %ux%u slices %u bytes, bitstream %u, surface %p pitch %u height %u",
                   (unsigned)pic->PicWidthInMinCbsY, (unsigned)pic->PicHeightInMinCbsY, slice_bytes, bitstream_bytes, surface, pitch, surface_height);
         Note(text);
