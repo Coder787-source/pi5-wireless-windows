@@ -37,14 +37,14 @@ static void Log(const char *fmt, ...)
     OutputDebugStringA(line);
 }
 
-/* Video decode stays off unless PI5_VIDEO_DECODE is set, until every stage works together. */
+/* Video decode is on whenever pi5hevcbridge.dll is installed; PI5_VIDEO_DECODE=0 turns it off for a process. */
 extern "C" BOOL Vc7VideoEnabled(void)
 {
     static LONG state;   /* 0 unknown, 1 off, 2 on */
     LONG s = state;
     if (s == 0) {
         char v[8];
-        s = GetEnvironmentVariableA("PI5_VIDEO_DECODE", v, sizeof(v)) ? 2 : 1;
+        s = (GetEnvironmentVariableA("PI5_VIDEO_DECODE", v, sizeof(v)) && v[0] == '0') ? 1 : 2;
         state = s;
     }
     return s == 2;
