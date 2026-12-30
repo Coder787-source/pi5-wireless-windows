@@ -501,7 +501,7 @@ static HRESULT APIENTRY ProcessorBlt(D3D10DDI_HDEVICE hDevice, D3D11_1DDI_HVIDEO
                     yy = yrow[sx]; u = uvrow[sx & ~1]; v = uvrow[(sx & ~1) + 1];
                 }
                 int c = (yy - yoff) * yscale; u -= 128; v -= 128;
-                if (!full) { u = (u * 9569) >> 13; v = (v * 9569) >> 13; } /* 255/224 */
+                if (!full) { u = (u * 9326) >> 13; v = (v * 9326) >> 13; } /* 255/224 */
                 line[x * 4 + rr] = (BYTE)Clamp8((c + cr_r * v + 32768) >> 16);
                 line[x * 4 + 1]  = (BYTE)Clamp8((c - cg_u * u - cg_v * v + 32768) >> 16);
                 line[x * 4 + bb] = (BYTE)Clamp8((c + cb_b * u + 32768) >> 16);

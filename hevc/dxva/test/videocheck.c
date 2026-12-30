@@ -153,6 +153,10 @@ int main(int argc, char **argv)
         hr = ID3D11VideoDevice_CreateVideoProcessorOutputView(vd, (ID3D11Resource *)rgb, pe, &ovd, &ovw);
         STEP("processor: CreateVideoProcessorOutputView", hr);
         if (FAILED(hr)) return 6;
+        {
+            ID3D11VideoContext_VideoProcessorSetStreamColorSpace(vc, vp, 0, &(D3D11_VIDEO_PROCESSOR_COLOR_SPACE){ 0, 1, 1, 0, 1 });
+            ID3D11VideoContext_VideoProcessorSetOutputColorSpace(vc, vp, &(D3D11_VIDEO_PROCESSOR_COLOR_SPACE){ 0, 0, 0, 0, 0 });
+        }
         D3D11_VIDEO_PROCESSOR_STREAM st; memset(&st, 0, sizeof(st));
         st.Enable = TRUE; st.pInputSurface = iv;
         hr = ID3D11VideoContext_VideoProcessorBlt(vc, vp, ovw, 0, 1, &st);
