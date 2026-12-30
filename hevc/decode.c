@@ -79,7 +79,7 @@ static POOLBLOCK PoolBlock[POOL_BLOCKS];
 static KSPIN_LOCK PoolLock;
 static volatile BOOLEAN PoolReady;
 
-static BOOLEAN PoolTake(BUF *buffer, SIZE_T size, MEMORY_CACHING_TYPE cache)
+static BOOLEAN PoolTake(BUF *buffer, SIZE_T size, MEMORY_CACHING_TYPE cache, SIZE_T most)
 {
     KIRQL irql;
     ULONG i, best = POOL_BLOCKS;
@@ -88,7 +88,7 @@ static BOOLEAN PoolTake(BUF *buffer, SIZE_T size, MEMORY_CACHING_TYPE cache)
     for (i = 0; i < POOL_BLOCKS; ++i) {
         POOLBLOCK *p = &PoolBlock[i];
         if (p->Buffer.Va == NULL || p->Used || p->Buffer.Cache != cache) continue;
-        if (p->Buffer.Size < size || p->Buffer.Size > size + size / 8) continue;
+        if (p->Buffer.Size < size || p->Buffer.Size > most) continue;
         if (best == POOL_BLOCKS || p->Buffer.Size < PoolBlock[best].Buffer.Size) best = i;
     }
     if (best != POOL_BLOCKS) {
@@ -133,9 +133,11 @@ static NTSTATUS AllocateRaw(BUF *buffer, SIZE_T size, MEMORY_CACHING_TYPE cache)
 static NTSTATUS Allocate(BUF *buffer, SIZE_T size, MEMORY_CACHING_TYPE cache)
 {
     size = ROUND_TO_PAGES(size);
-    if (!PoolTake(buffer, size, cache)) {
+    /* A kept block of about the right size first, then fresh memory; if memory is too broken up
+     * for that, any kept block that is big enough, even a wasteful one. */
+    if (!PoolTake(buffer, size, cache, size + size / 8)) {
         NTSTATUS status = AllocateRaw(buffer, size, cache);
-        if (!NT_SUCCESS(status)) return status;
+        if (!NT_SUCCESS(status) && !PoolTake(buffer, size, cache, ~(SIZE_T)0)) return status;
     }
     RtlZeroMemory(buffer->Va, buffer->Size);
     if (cache == MmCached) DropLines(buffer->Va, buffer->Size);
