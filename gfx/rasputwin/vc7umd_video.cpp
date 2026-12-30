@@ -121,6 +121,28 @@ static void Vc7VideoDecodeFrame(VC7_VID_DECODER *d)
 }
 
 
+/* Copies between video surfaces are plain memory copies of whole pictures. */
+extern "C" BOOL Vc7VideoCopyPlanar(VC7_UMD_DEVICE *dev, VC7_UMD_RESOURCE *dst, UINT dstSub,
+                                   VC7_UMD_RESOURCE *src, UINT srcSub)
+{
+    BOOL planarDst = Vc7UmdIsPlanarVideoFormat(dst->DxgiFormat), planarSrc = Vc7UmdIsPlanarVideoFormat(src->DxgiFormat);
+    if (!planarDst && !planarSrc) return FALSE;
+    if (planarDst && planarSrc && dst->DxgiFormat == src->DxgiFormat && dst->RowPitch == src->RowPitch &&
+        dst->Height == src->Height) {
+        UINT rows = src->Height + (src->Height + 1) / 2;
+        UINT64 layer = ((UINT64)src->RowPitch * rows + 63u) & ~63ull;
+        if ((UINT64)(srcSub + 1) * layer <= src->SizeBytes && (UINT64)(dstSub + 1) * layer <= dst->SizeBytes) {
+            BOOL tookSrc, tookDst;
+            BYTE *from = LockRes(dev, src, &tookSrc);
+            BYTE *to = LockRes(dev, dst, &tookDst);
+            if (from && to) memcpy(to + dstSub * layer, from + srcSub * layer, (size_t)layer);
+            UnlockRes(dev, dst, tookDst);
+            UnlockRes(dev, src, tookSrc);
+        }
+    }
+    return TRUE;
+}
+
 /* ---- profiles and capabilities ---- */
 
 static VOID APIENTRY GetProfileCount(D3D10DDI_HDEVICE, UINT *pCount) { *pCount = (Vc7VideoEnabled() && BridgeAvailable()) ? 2 : 0; }

@@ -133,6 +133,19 @@ edit("umd/vc7umd11/vc7umd_resource.cpp",
       "        pCreateResource->MipLevels,\n        pCreateResource->ArraySize,\n        pCreateResource->SampleDesc.Count,\n"
       "        pCreateResource->pPrimaryDesc,\n        pCreateResource->ByteStride,\n"))
 
+edit("umd/vc7umd11/vc7umd_draw.cpp",
+     ("extern \"C\" VOID APIENTRY Vc7ResourceCopy(\n",
+      "extern \"C\" BOOL Vc7VideoCopyPlanar(VC7_UMD_DEVICE *dev, VC7_UMD_RESOURCE *dst, UINT dstSub, VC7_UMD_RESOURCE *src, UINT srcSub);\n\n"
+      "extern \"C\" VOID APIENTRY Vc7ResourceCopy(\n"),
+     ("    UINT32 layers = (src->ArraySize < dst->ArraySize) ? src->ArraySize : dst->ArraySize;\n"
+      "    UINT32 mips   = (src->MipLevels < dst->MipLevels) ? src->MipLevels : dst->MipLevels;\n",
+      "    if (Vc7VideoCopyPlanar(dev, dst, 0u, src, 0u)) {\n"
+      "        UINT32 n = (src->ArraySize < dst->ArraySize) ? src->ArraySize : dst->ArraySize;\n"
+      "        for (UINT32 i = 1u; i < n; ++i) (void)Vc7VideoCopyPlanar(dev, dst, i, src, i);\n"
+      "        return;\n    }\n"
+      "    UINT32 layers = (src->ArraySize < dst->ArraySize) ? src->ArraySize : dst->ArraySize;\n"
+      "    UINT32 mips   = (src->MipLevels < dst->MipLevels) ? src->MipLevels : dst->MipLevels;\n"))
+
 edit("umd/vc7umd11/vc7umd_device.cpp",
      ("extern \"C\" HRESULT APIENTRY Vc7CreateDevice(\n    D3D10DDI_HADAPTER hAdapter,\n",
       "extern \"C\" VOID Vc7VideoHookDevice(D3D10DDIARG_CREATEDEVICE *pCreateData);\n\n"
