@@ -88,6 +88,58 @@ edit("tools/windows/build_vc7_gpu.ps1",
       'Copy-Item $env:PI5_GUARD_SYS (Join-Path $OutDir "pi5vc7guard.sys") -Force\n'
       'Write-Host "=== [3/4] Running InfVerif & Inf2Cat ===" -ForegroundColor Cyan\n'))
 
+# Video decode interface and NV12/P010 surfaces (see vc7umd_video.cpp; off unless PI5_VIDEO_DECODE is set).
+for name in ("vc7umd_video.cpp", "vc7umd_video.h"):
+    shutil.copy(here / name, root / "umd/vc7umd11" / name)
+
+edit("umd/vc7umd11/vc7umd_resource.cpp",
+     ("#include <string.h>\n",
+      "#include <string.h>\n\nextern \"C\" BOOL Vc7UmdIsPlanarVideoFormat(DXGI_FORMAT f);\nextern \"C\" BOOL Vc7VideoEnabled(void);\n"),
+     # planar surfaces get an ordinary linear allocation: luma rows, then half as many chroma rows
+     ("    UINT32 bpp = isBc ? 0u : Vc7UmdDxgiFormatBpp(Res->DxgiFormat);\n",
+      "    BOOL planar = Vc7UmdIsPlanarVideoFormat(Res->DxgiFormat);\n"
+      "    UINT32 bpp = planar ? (Res->DxgiFormat == DXGI_FORMAT_P010 ? 2u : 1u)\n"
+      "                        : (isBc ? 0u : Vc7UmdDxgiFormatBpp(Res->DxgiFormat));\n"),
+     ("            rows = mh;\n        }\n\n        UINT32 slicePitch = rowPitch * rows;",
+      "            rows = planar ? mh + (mh + 1u) / 2u : mh;\n        }\n\n        UINT32 slicePitch = rowPitch * rows;"),
+     ("    res->InternalFormat = Vc7UmdDxgiToPixelFormat(Format, BindFlags, &res->BcFormat);\n",
+      "    res->InternalFormat = Vc7UmdDxgiToPixelFormat(Format, BindFlags, &res->BcFormat);\n"
+      "    BOOL planarVideo = (!isBuffer && Vc7UmdIsPlanarVideoFormat(Format)) ? TRUE : FALSE;\n"
+      "    if (planarVideo) {\n        res->InternalFormat = VC7_FMT_R8_UINT;\n    }\n"),
+     ("    } else if (Usage == D3D10_DDI_USAGE_STAGING || Usage == D3D10_DDI_USAGE_DYNAMIC) {\n"
+      "        /* Rule 1: CPU-mapped Staging or Dynamic texture -> Linear */\n        res->IsLinear = TRUE;\n",
+      "    } else if (planarVideo || Usage == D3D10_DDI_USAGE_STAGING || Usage == D3D10_DDI_USAGE_DYNAMIC) {\n"
+      "        /* Rule 1: CPU-mapped Staging or Dynamic texture -> Linear */\n        res->IsLinear = TRUE;\n"
+      "        if (planarVideo) {\n"
+      "            /* video surfaces are written and read by the CPU decoder path */\n"
+      "            allocFlags |= VC7_ALLOC_FLAG_STAGING | VC7_ALLOC_FLAG_CPU_READBACK;\n"
+      "            tier = Vc7TierCachedReadback;\n        }\n"),
+     ("    switch (Format) {\n    /* Full 2D + Cube + Mip + RenderTarget + Blendable + 4x MSAA + VB/Buffer */\n",
+      "    switch (Format) {\n    case DXGI_FORMAT_NV12:\n    case DXGI_FORMAT_P010:\n"
+      "        caps = Vc7VideoEnabled() ? (D3D11_1DDI_FORMAT_SUPPORT_DECODER_OUTPUT |\n"
+      "                                    D3D11_1DDI_FORMAT_SUPPORT_VIDEO_PROCESSOR_INPUT) : 0u;\n"
+      "        break;\n\n"
+      "    /* Full 2D + Cube + Mip + RenderTarget + Blendable + 4x MSAA + VB/Buffer */\n"),
+     # decoder buffers are plain CPU-visible memory so the decoder reads exactly what the runtime wrote
+     ("        pCreateResource->ResourceDimension,\n        pCreateResource->Usage,\n        pCreateResource->BindFlags,\n"
+      "        pCreateResource->MapFlags,\n        pCreateResource->MiscFlags,\n        pCreateResource->Format,\n"
+      "        pCreateResource->MipLevels,\n        pCreateResource->ArraySize,\n        pCreateResource->SampleDesc.Count,\n"
+      "        pCreateResource->pPrimaryDesc,\n        pCreateResource->ByteStride,\n",
+      "        pCreateResource->ResourceDimension,\n"
+      "        pCreateResource->DecoderBufferType ? D3D10_DDI_USAGE_STAGING : pCreateResource->Usage,\n"
+      "        pCreateResource->BindFlags,\n"
+      "        pCreateResource->DecoderBufferType ? (UINT)(D3D10_DDI_CPU_ACCESS_READ | D3D10_DDI_CPU_ACCESS_WRITE) : pCreateResource->MapFlags,\n"
+      "        pCreateResource->MiscFlags,\n        pCreateResource->Format,\n"
+      "        pCreateResource->MipLevels,\n        pCreateResource->ArraySize,\n        pCreateResource->SampleDesc.Count,\n"
+      "        pCreateResource->pPrimaryDesc,\n        pCreateResource->ByteStride,\n"))
+
+edit("umd/vc7umd11/vc7umd_device.cpp",
+     ("extern \"C\" HRESULT APIENTRY Vc7CreateDevice(\n    D3D10DDI_HADAPTER hAdapter,\n",
+      "extern \"C\" VOID Vc7VideoHookDevice(D3D10DDIARG_CREATEDEVICE *pCreateData);\n\n"
+      "extern \"C\" HRESULT APIENTRY Vc7CreateDevice(\n    D3D10DDI_HADAPTER hAdapter,\n"),
+     ("    dev->KTCallbacks  = *pCreateData->pKTCallbacks;\n",
+      "    dev->KTCallbacks  = *pCreateData->pKTCallbacks;\n    Vc7VideoHookDevice(pCreateData);\n"))
+
 # These are not RasPutWin's builds, so they must not carry its certificate name.
 theirs = "CN=RasPutWin Kernel Driver Signing CA, O=RasPutWin Project"
 for name in ("New-DriverSigningCert", "build_vc7umd11", "build_vc7_gpu"):
