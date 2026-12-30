@@ -52,6 +52,12 @@ typedef struct H265_SLICE {
 typedef struct H265_PARAMETERS {
     H265_SPS sps[H265_MAX_SPS];
     H265_PPS pps[H265_MAX_PPS];
+    /* DXVA hands over the reference picture set of the picture, not the SPS lists it came from.
+     * With dxva set, a slice header's set is skipped (dxva_rps_bits long if coded in the slice)
+     * and these are used in its place. */
+    int dxva;
+    H265_RPS dxva_rps;
+    unsigned int dxva_rps_bits, dxva_total_curr;
 } H265_PARAMETERS;
 
 /* nal points at the two byte NAL unit header. 0 on success, -1 if broken or unsupported. */

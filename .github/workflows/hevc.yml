@@ -87,6 +87,11 @@ jobs:
           & $t.ClExe @cl /EHsc /Fomftobj\ hevc\mft\mfttest.cpp /link /MACHINE:ARM64 /OUT:tool\pi5hevcmfttest.exe `
             mfplat.lib mfreadwrite.lib mfuuid.lib ole32.lib bcrypt.lib @lib
           if ($LASTEXITCODE) { throw 'video decoder test did not build' }
+          & $t.ClExe @cl /c /std:c11 /Fomftobj\ hevc\user\dxvadec.c hevc\bridge\pi5hevcbridge.c
+          if ($LASTEXITCODE) { throw 'video decode bridge sources did not build' }
+          & $t.ClExe @cl /LD /Fomftobj\ mftobj\dxvadec.obj mftobj\pi5hevcbridge.obj mftobj\h265parse.obj mftobj\cmdgen.obj /link /MACHINE:ARM64 `
+            /OUT:tool\pi5hevcbridge.dll @lib
+          if ($LASTEXITCODE) { throw 'video decode bridge did not link' }
           Copy-Item hevc\test\clips\* tool
           Copy-Item hevc\pi5hevc.inf, hevc\LICENSE out
           $cert = New-SelfSignedCertificate -Type CodeSigningCert -Subject 'CN=Pi 5 HEVC test build' `

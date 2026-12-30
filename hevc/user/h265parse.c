@@ -553,11 +553,20 @@ int h265_parse_slice(const H265_PARAMETERS *params, const unsigned char *nal, si
         if (!idr) {
             s->poc_lsb = u(&b, sps->c.log2_max_pic_order_cnt_lsb_minus4 + 4u);
             if (!u(&b, 1)) {
-                short_term_rps(&b, &s->rps, sps->rps, sps->rps_count, sps->rps_count);
+                if (params->dxva) {
+                    skip(&b, params->dxva_rps_bits);
+                    s->rps = params->dxva_rps;
+                } else {
+                    short_term_rps(&b, &s->rps, sps->rps, sps->rps_count, sps->rps_count);
+                }
             } else {
                 unsigned int index = sps->rps_count > 1 ? u(&b, bits_for(sps->rps_count)) : 0;
-                if (index >= sps->rps_count) goto out;
-                s->rps = sps->rps[index];
+                if (params->dxva) {
+                    s->rps = params->dxva_rps;
+                } else {
+                    if (index >= sps->rps_count) goto out;
+                    s->rps = sps->rps[index];
+                }
             }
             if (sps->c.flags & V4L2_HEVC_SPS_FLAG_LONG_TERM_REF_PICS_PRESENT) {
                 const unsigned int from_sps = sps->lt_count ? uec(&b, sps->lt_count) : 0;
@@ -589,6 +598,7 @@ int h265_parse_slice(const H265_PARAMETERS *params, const unsigned char *nal, si
         }
         for (i = 0; i < s->rps.negative + s->rps.positive; ++i) total += s->rps.used[i];
         for (i = 0; i < s->lt_count; ++i) total += s->lt_used[i];
+        if (params->dxva) total = params->dxva_total_curr;
         p->flags = V4L2_HEVC_SLICE_PARAMS_FLAG_COLLOCATED_FROM_L0;
         if (p->slice_type != V4L2_HEVC_SLICE_TYPE_I) {
             const int is_b = p->slice_type == V4L2_HEVC_SLICE_TYPE_B;
