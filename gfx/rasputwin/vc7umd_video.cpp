@@ -302,10 +302,263 @@ static VOID APIENTRY EndFrame(D3D10DDI_HDEVICE, D3D11_1DDI_HDECODE hDecoder)
 
 /* ---- the table the runtime asks for ---- */
 
+extern "C" VOID APIENTRY Vc7ResourceUpdateSubresourceUP11_1(D3D10DDI_HDEVICE, D3D10DDI_HRESOURCE, UINT, CONST D3D10_DDI_BOX *, CONST VOID *, UINT, UINT, UINT);
 static HRESULT APIENTRY NotSupported(void) { return E_NOTIMPL; }
 
-/* Stage D fills the video processor entries; until then they stay "not supported". */
-static void Vc7VideoFillProcessor(D3D11_1DDI_VIDEODEVICEFUNCS *f) { (void)f; }
+/* ---- video processor: decoded NV12/P010 to RGB, by the CPU ---- */
+
+struct VC7_VID_ENUM { UINT InW, InH, OutW, OutH; };
+struct VC7_VID_PROC {
+    VC7_VID_ENUM Enum;
+    BOOL TargetOn; RECT Target;
+    BOOL SrcOn; RECT Src;
+    BOOL DstOn; RECT Dst;
+    UINT OutMatrix, OutRange;    /* from the output colour space */
+    UINT InMatrix, InRange;      /* from the stream colour space */
+    BOOL InSpaceSet;
+};
+struct VC7_VID_PROC_VIEW { VC7_UMD_RESOURCE *Res; UINT Slice; };
+
+static HRESULT APIENTRY Nop(void) { return S_OK; }
+
+static SIZE_T APIENTRY CalcEnumSize(D3D10DDI_HDEVICE, CONST D3D11_1DDIARG_CREATEVIDEOPROCESSORENUM *) { return sizeof(VC7_VID_ENUM); }
+static HRESULT APIENTRY CreateEnum(D3D10DDI_HDEVICE, CONST D3D11_1DDIARG_CREATEVIDEOPROCESSORENUM *a,
+                                   D3D11_1DDI_HVIDEOPROCESSORENUM h, D3D11_1DDI_HRTVIDEOPROCESSORENUM)
+{
+    VC7_VID_ENUM *e = (VC7_VID_ENUM *)h.pDrvPrivate;
+    e->InW = a->Desc.InputWidth; e->InH = a->Desc.InputHeight;
+    e->OutW = a->Desc.OutputWidth; e->OutH = a->Desc.OutputHeight;
+    return S_OK;
+}
+static VOID APIENTRY DestroyEnum(D3D10DDI_HDEVICE, D3D11_1DDI_HVIDEOPROCESSORENUM) {}
+
+static VOID APIENTRY CheckProcFormat(D3D10DDI_HDEVICE, D3D11_1DDI_HVIDEOPROCESSORENUM, DXGI_FORMAT fmt, UINT *pFlags)
+{
+    UINT f = 0;
+    if (Vc7VideoEnabled()) {
+        if (fmt == DXGI_FORMAT_NV12 || fmt == DXGI_FORMAT_P010) f = D3D11_1DDI_VIDEO_PROCESSOR_FORMAT_SUPPORT_INPUT;
+        else if (fmt == DXGI_FORMAT_B8G8R8A8_UNORM || fmt == DXGI_FORMAT_B8G8R8X8_UNORM || fmt == DXGI_FORMAT_R8G8B8A8_UNORM)
+            f = D3D11_1DDI_VIDEO_PROCESSOR_FORMAT_SUPPORT_OUTPUT;
+    }
+    *pFlags = f;
+}
+static VOID APIENTRY GetProcCaps(D3D10DDI_HDEVICE, D3D11_1DDI_HVIDEOPROCESSORENUM, D3D11_1DDI_VIDEO_PROCESSOR_CAPS *c)
+{
+    memset(c, 0, sizeof(*c));
+    c->DeviceCaps = D3D11_1DDI_VIDEO_PROCESSOR_DEVICE_CAPS_YCbCr_MATRIX_CONVERSION | D3D11_1DDI_VIDEO_PROCESSOR_DEVICE_CAPS_NOMINAL_RANGE;
+    c->RateConversionCapsCount = 1;
+    c->MaxInputStreams = 1;
+    c->MaxStreamStates = 1;
+}
+static VOID APIENTRY GetRateCaps(D3D10DDI_HDEVICE, D3D11_1DDI_HVIDEOPROCESSORENUM, UINT, D3D11_1DDI_VIDEO_PROCESSOR_RATE_CONVERSION_CAPS *c)
+{
+    memset(c, 0, sizeof(*c));
+}
+static VOID APIENTRY GetFilterRange(D3D10DDI_HDEVICE, D3D11_1DDI_HVIDEOPROCESSORENUM, D3D11_1DDI_VIDEO_PROCESSOR_FILTER, D3D11_1DDI_VIDEO_PROCESSOR_FILTER_RANGE *r)
+{
+    memset(r, 0, sizeof(*r));
+    r->Multiplier = 1.0f;
+}
+
+static SIZE_T APIENTRY CalcProcSize(D3D10DDI_HDEVICE, CONST D3D11_1DDIARG_CREATEVIDEOPROCESSOR *) { return sizeof(VC7_VID_PROC); }
+static HRESULT APIENTRY CreateProc(D3D10DDI_HDEVICE, CONST D3D11_1DDIARG_CREATEVIDEOPROCESSOR *a,
+                                   D3D11_1DDI_HVIDEOPROCESSOR h, D3D11_1DDI_HRTVIDEOPROCESSOR)
+{
+    VC7_VID_PROC *p = (VC7_VID_PROC *)h.pDrvPrivate;
+    memset(p, 0, sizeof(*p));
+    if (a->hVideoProcessorEnum.pDrvPrivate) p->Enum = *(VC7_VID_ENUM *)a->hVideoProcessorEnum.pDrvPrivate;
+    return S_OK;
+}
+static VOID APIENTRY DestroyProc(D3D10DDI_HDEVICE, D3D11_1DDI_HVIDEOPROCESSOR) {}
+
+static VOID APIENTRY SetOutTarget(D3D10DDI_HDEVICE, D3D11_1DDI_HVIDEOPROCESSOR h, BOOL on, CONST RECT *r)
+{
+    VC7_VID_PROC *p = (VC7_VID_PROC *)h.pDrvPrivate;
+    p->TargetOn = on; if (on && r) p->Target = *r;
+}
+static VOID APIENTRY SetOutColorSpace(D3D10DDI_HDEVICE, D3D11_1DDI_HVIDEOPROCESSOR h, CONST D3D11_1DDI_VIDEO_PROCESSOR_COLOR_SPACE *c)
+{
+    VC7_VID_PROC *p = (VC7_VID_PROC *)h.pDrvPrivate;
+    p->OutMatrix = c->YCbCr_Matrix; p->OutRange = c->Nominal_Range;
+}
+static VOID APIENTRY SetStreamColorSpace(D3D10DDI_HDEVICE, D3D11_1DDI_HVIDEOPROCESSOR h, UINT stream, CONST D3D11_1DDI_VIDEO_PROCESSOR_COLOR_SPACE *c)
+{
+    VC7_VID_PROC *p = (VC7_VID_PROC *)h.pDrvPrivate;
+    if (stream) return;
+    p->InMatrix = c->YCbCr_Matrix; p->InRange = c->Nominal_Range; p->InSpaceSet = TRUE;
+}
+static VOID APIENTRY SetStreamSrc(D3D10DDI_HDEVICE, D3D11_1DDI_HVIDEOPROCESSOR h, UINT stream, BOOL on, CONST RECT *r)
+{
+    VC7_VID_PROC *p = (VC7_VID_PROC *)h.pDrvPrivate;
+    if (stream) return;
+    p->SrcOn = on; if (on && r) p->Src = *r;
+}
+static VOID APIENTRY SetStreamDst(D3D10DDI_HDEVICE, D3D11_1DDI_HVIDEOPROCESSOR h, UINT stream, BOOL on, CONST RECT *r)
+{
+    VC7_VID_PROC *p = (VC7_VID_PROC *)h.pDrvPrivate;
+    if (stream) return;
+    p->DstOn = on; if (on && r) p->Dst = *r;
+}
+
+static SIZE_T APIENTRY CalcProcViewSize(D3D10DDI_HDEVICE, CONST void *) { return sizeof(VC7_VID_PROC_VIEW); }
+static HRESULT APIENTRY CreateProcInputView(D3D10DDI_HDEVICE, CONST D3D11_1DDIARG_CREATEVIDEOPROCESSORINPUTVIEW *a,
+                                            D3D11_1DDI_HVIDEOPROCESSORINPUTVIEW h, D3D11_1DDI_HRTVIDEOPROCESSORINPUTVIEW)
+{
+    VC7_VID_PROC_VIEW *v = (VC7_VID_PROC_VIEW *)h.pDrvPrivate;
+    VC7_UMD_RESOURCE *res = (VC7_UMD_RESOURCE *)a->hDrvResource.pDrvPrivate;
+    if (!res || res->Magic != VC7_UMD_RESOURCE_MAGIC) return E_INVALIDARG;
+    v->Res = res; v->Slice = a->FirstArraySlice;
+    return S_OK;
+}
+static HRESULT APIENTRY CreateProcOutputView(D3D10DDI_HDEVICE, CONST D3D11_1DDIARG_CREATEVIDEOPROCESSOROUTPUTVIEW *a,
+                                             D3D11_1DDI_HVIDEOPROCESSOROUTPUTVIEW h, D3D11_1DDI_HRTVIDEOPROCESSOROUTPUTVIEW)
+{
+    VC7_VID_PROC_VIEW *v = (VC7_VID_PROC_VIEW *)h.pDrvPrivate;
+    VC7_UMD_RESOURCE *res = (VC7_UMD_RESOURCE *)a->hDrvResource.pDrvPrivate;
+    if (!res || res->Magic != VC7_UMD_RESOURCE_MAGIC) return E_INVALIDARG;
+    v->Res = res; v->Slice = a->FirstArraySlice;
+    return S_OK;
+}
+static VOID APIENTRY DestroyInputView(D3D10DDI_HDEVICE, D3D11_1DDI_HVIDEOPROCESSORINPUTVIEW) {}
+static VOID APIENTRY DestroyOutputView(D3D10DDI_HDEVICE, D3D11_1DDI_HVIDEOPROCESSOROUTPUTVIEW) {}
+
+static inline int Clamp8(int v) { return v < 0 ? 0 : v > 255 ? 255 : v; }
+
+/* One frame: stretch the stream rectangle onto the destination rectangle, converting to RGB. */
+static HRESULT APIENTRY ProcessorBlt(D3D10DDI_HDEVICE hDevice, D3D11_1DDI_HVIDEOPROCESSOR hProc,
+                                     D3D11_1DDI_HVIDEOPROCESSOROUTPUTVIEW hOut, UINT, UINT streamCount,
+                                     CONST D3D11_1DDI_VIDEO_PROCESSOR_STREAM *streams)
+{
+    VC7_UMD_DEVICE *dev = (VC7_UMD_DEVICE *)hDevice.pDrvPrivate;
+    VC7_VID_PROC *p = (VC7_VID_PROC *)hProc.pDrvPrivate;
+    VC7_VID_PROC_VIEW *ov = (VC7_VID_PROC_VIEW *)hOut.pDrvPrivate;
+    if (!dev || !p || !ov || !ov->Res || !streams) return E_INVALIDARG;
+    VC7_UMD_RESOURCE *out = ov->Res;
+    UINT ow = out->Width, oh = out->Height;
+    UINT fmt = (UINT)out->DxgiFormat;
+    if (fmt != DXGI_FORMAT_B8G8R8A8_UNORM && fmt != DXGI_FORMAT_B8G8R8X8_UNORM && fmt != DXGI_FORMAT_R8G8B8A8_UNORM) return E_NOTIMPL;
+    BOOL rgbaOrder = (fmt == DXGI_FORMAT_R8G8B8A8_UNORM);
+
+    BYTE *pix = (BYTE *)malloc((size_t)ow * oh * 4);
+    if (!pix) return E_OUTOFMEMORY;
+    memset(pix, 0, (size_t)ow * oh * 4);
+    for (size_t i = 3; i < (size_t)ow * oh * 4; i += 4) pix[i] = 255;
+
+    for (UINT s = 0; s < streamCount; ++s) {
+        CONST D3D11_1DDI_VIDEO_PROCESSOR_STREAM *st = &streams[s];
+        if (!st->Enable || !st->hInputSurface.pDrvPrivate) continue;
+        VC7_VID_PROC_VIEW *iv = (VC7_VID_PROC_VIEW *)st->hInputSurface.pDrvPrivate;
+        VC7_UMD_RESOURCE *src = iv->Res;
+        if (!src || !Vc7UmdIsPlanarVideoFormat(src->DxgiFormat)) continue;
+        BOOL ten = (src->DxgiFormat == DXGI_FORMAT_P010);
+        UINT sw = src->Width, sh = src->Height;
+        RECT sr = { 0, 0, (LONG)sw, (LONG)sh };
+        if (s == 0 && p->SrcOn) sr = p->Src;
+        RECT dr = { 0, 0, (LONG)ow, (LONG)oh };
+        if (s == 0 && p->DstOn) dr = p->Dst;
+        if (sr.left < 0) sr.left = 0;
+        if (sr.top < 0) sr.top = 0;
+        if (sr.right > (LONG)sw) sr.right = (LONG)sw;
+        if (sr.bottom > (LONG)sh) sr.bottom = (LONG)sh;
+        if (dr.left < 0) dr.left = 0;
+        if (dr.top < 0) dr.top = 0;
+        if (dr.right > (LONG)ow) dr.right = (LONG)ow;
+        if (dr.bottom > (LONG)oh) dr.bottom = (LONG)oh;
+        int dw = dr.right - dr.left, dh = dr.bottom - dr.top, cw = sr.right - sr.left, ch = sr.bottom - sr.top;
+        if (dw <= 0 || dh <= 0 || cw <= 0 || ch <= 0) continue;
+
+        BOOL took;
+        BYTE *base = LockRes(dev, src, &took);
+        if (!base) continue;
+        UINT rows = sh + (sh + 1) / 2;
+        UINT64 layer = ((UINT64)src->RowPitch * rows + 63u) & ~63ull;
+        const BYTE *Y = base + layer * iv->Slice;
+        const BYTE *UV = Y + (size_t)src->RowPitch * sh;
+
+        /* Colour: BT.709 for HD, BT.601 below it, unless the app said; limited range unless it said full. */
+        BOOL bt709 = p->InSpaceSet ? (p->InMatrix != 0) : (sh >= 720);
+        BOOL full = p->InSpaceSet && p->InRange == D3D11_1DDI_VIDEO_PROCESSOR_NOMINAL_RANGE_0_255;
+        int cr_r, cg_u, cg_v, cb_b;   /* 16.16 */
+        if (bt709) { cr_r = 103206; cg_u = 12276; cg_v = 30679; cb_b = 121609; }
+        else       { cr_r = 91881;  cg_u = 22554; cg_v = 46802; cb_b = 116130; }
+        int yscale = full ? 65536 : 76309, yoff = full ? 0 : 16;
+        int rr = rgbaOrder ? 0 : 2, bb = rgbaOrder ? 2 : 0;
+        UINT pitch = src->RowPitch;
+
+        for (int y = 0; y < dh; ++y) {
+            int sy = sr.top + (int)(((INT64)y * ch) / dh);
+            BYTE *line = pix + ((size_t)(dr.top + y) * ow + dr.left) * 4;
+            const BYTE *yrow = Y + (size_t)sy * pitch;
+            const BYTE *uvrow = UV + (size_t)(sy >> 1) * pitch;
+            for (int x = 0; x < dw; ++x) {
+                int sx = sr.left + (int)(((INT64)x * cw) / dw);
+                int yy, u, v;
+                if (ten) {
+                    yy = ((const UINT16 *)yrow)[sx] >> 8;
+                    u = ((const UINT16 *)uvrow)[(sx & ~1)] >> 8;
+                    v = ((const UINT16 *)uvrow)[(sx & ~1) + 1] >> 8;
+                } else {
+                    yy = yrow[sx]; u = uvrow[sx & ~1]; v = uvrow[(sx & ~1) + 1];
+                }
+                int c = (yy - yoff) * yscale; u -= 128; v -= 128;
+                if (!full) { u = (u * 9569) >> 13; v = (v * 9569) >> 13; } /* 255/224 */
+                line[x * 4 + rr] = (BYTE)Clamp8((c + cr_r * v + 32768) >> 16);
+                line[x * 4 + 1]  = (BYTE)Clamp8((c - cg_u * u - cg_v * v + 32768) >> 16);
+                line[x * 4 + bb] = (BYTE)Clamp8((c + cb_b * u + 32768) >> 16);
+            }
+        }
+        UnlockRes(dev, src, took);
+    }
+
+    D3D10DDI_HRESOURCE hr; hr.pDrvPrivate = out;
+    Vc7ResourceUpdateSubresourceUP11_1(hDevice, hr, ov->Slice * ((out->MipLevels > 0u) ? out->MipLevels : 1u), NULL, pix, ow * 4, 0, 0);
+    free(pix);
+    return S_OK;
+}
+
+static void Vc7VideoFillProcessor(D3D11_1DDI_VIDEODEVICEFUNCS *f)
+{
+    void **p = (void **)f;
+    /* every state call that this processor has no use for succeeds and does nothing */
+    f->pfnVideoProcessorSetOutputBackgroundColor = (PFND3D11_1DDI_VIDEOPROCESSORSETOUTPUTBACKGROUNDCOLOR)Nop;
+    f->pfnVideoProcessorSetOutputAlphaFillMode = (PFND3D11_1DDI_VIDEOPROCESSORSETOUTPUTALPHAFILLMODE)Nop;
+    f->pfnVideoProcessorSetOutputConstriction = (PFND3D11_1DDI_VIDEOPROCESSORSETOUTPUTCONSTRICTION)Nop;
+    f->pfnVideoProcessorSetOutputStereoMode = (PFND3D11_1DDI_VIDEOPROCESSORSETOUTPUTSTEREOMODE)Nop;
+    f->pfnVideoProcessorSetStreamFrameFormat = (PFND3D11_1DDI_VIDEOPROCESSORSETSTREAMFRAMEFORMAT)Nop;
+    f->pfnVideoProcessorSetStreamOutputRate = (PFND3D11_1DDI_VIDEOPROCESSORSETSTREAMOUTPUTRATE)Nop;
+    f->pfnVideoProcessorSetStreamAlpha = (PFND3D11_1DDI_VIDEOPROCESSORSETSTREAMALPHA)Nop;
+    f->pfnVideoProcessorSetStreamPalette = (PFND3D11_1DDI_VIDEOPROCESSORSETSTREAMPALETTE)Nop;
+    f->pfnVideoProcessorSetStreamPixelAspectRatio = (PFND3D11_1DDI_VIDEOPROCESSORSETSTREAMPIXELASPECTRATIO)Nop;
+    f->pfnVideoProcessorSetStreamLumaKey = (PFND3D11_1DDI_VIDEOPROCESSORSETSTREAMLUMAKEY)Nop;
+    f->pfnVideoProcessorSetStreamStereoFormat = (PFND3D11_1DDI_VIDEOPROCESSORSETSTREAMSTEREOFORMAT)Nop;
+    f->pfnVideoProcessorSetStreamAutoProcessingMode = (PFND3D11_1DDI_VIDEOPROCESSORSETSTREAMAUTOPROCESSINGMODE)Nop;
+    f->pfnVideoProcessorSetStreamFilter = (PFND3D11_1DDI_VIDEOPROCESSORSETSTREAMFILTER)Nop;
+    f->pfnVideoProcessorSetStreamRotation = (PFND3D11_1DDI_VIDEOPROCESSORSETSTREAMROTATION)Nop;
+    f->pfnVideoProcessorInputViewReadAfterWriteHazard = (PFND3D11_1DDI_VIDEOPROCESSORINPUTVIEWREADAFTERWRITEHAZARD)Nop;
+    (void)p;
+    f->pfnCalcPrivateVideoProcessorEnumSize = CalcEnumSize;
+    f->pfnCreateVideoProcessorEnum = CreateEnum;
+    f->pfnDestroyVideoProcessorEnum = DestroyEnum;
+    f->pfnCheckVideoProcessorFormat = CheckProcFormat;
+    f->pfnGetVideoProcessorCaps = GetProcCaps;
+    f->pfnGetVideoProcessorRateConversionCaps = GetRateCaps;
+    f->pfnGetVideoProcessorFilterRange = GetFilterRange;
+    f->pfnCalcPrivateVideoProcessorSize = CalcProcSize;
+    f->pfnCreateVideoProcessor = CreateProc;
+    f->pfnDestroyVideoProcessor = DestroyProc;
+    f->pfnVideoProcessorSetOutputTargetRect = SetOutTarget;
+    f->pfnVideoProcessorSetOutputColorSpace = SetOutColorSpace;
+    f->pfnVideoProcessorSetStreamColorSpace = SetStreamColorSpace;
+    f->pfnVideoProcessorSetStreamSourceRect = SetStreamSrc;
+    f->pfnVideoProcessorSetStreamDestRect = SetStreamDst;
+    f->pfnVideoProcessorBlt = ProcessorBlt;
+    f->pfnCalcPrivateVideoProcessorInputViewSize = (PFND3D11_1DDI_CALCPRIVATEVIDEOPROCESSORINPUTVIEWSIZE)CalcProcViewSize;
+    f->pfnCreateVideoProcessorInputView = CreateProcInputView;
+    f->pfnDestroyVideoProcessorInputView = DestroyInputView;
+    f->pfnCalcPrivateVideoProcessorOutputViewSize = (PFND3D11_1DDI_CALCPRIVATEVIDEOPROCESSOROUTPUTVIEWSIZE)CalcProcViewSize;
+    f->pfnCreateVideoProcessorOutputView = CreateProcOutputView;
+    f->pfnDestroyVideoProcessorOutputView = DestroyOutputView;
+}
 
 static void FillTable(D3D11_1DDI_VIDEODEVICEFUNCS *f)
 {

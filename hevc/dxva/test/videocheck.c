@@ -91,6 +91,89 @@ int main(int argc, char **argv)
     STEP("SubmitDecoderBuffers", hr);
     hr = ID3D11VideoContext_DecoderEndFrame(vc, dec);
     STEP("DecoderEndFrame", hr);
+
+    /* ---- video processor: a known NV12 picture to RGB ---- */
+    {
+        const UINT PW = 1280, PH = 720;
+        D3D11_TEXTURE2D_DESC sd = { PW, PH, 1, 1, DXGI_FORMAT_NV12, { 1, 0 }, D3D11_USAGE_STAGING, 0, D3D11_CPU_ACCESS_WRITE | D3D11_CPU_ACCESS_READ, 0 };
+        ID3D11Texture2D *stg = NULL, *nv = NULL, *rgb = NULL, *rd = NULL;
+        hr = ID3D11Device_CreateTexture2D(dev, &sd, NULL, &stg);
+        STEP("processor: CreateTexture2D NV12 staging", hr);
+        if (FAILED(hr)) return 6;
+        D3D11_MAPPED_SUBRESOURCE m;
+        hr = ID3D11DeviceContext_Map(ctx, (ID3D11Resource *)stg, 0, D3D11_MAP_WRITE, 0, &m);
+        STEP("processor: Map NV12 staging", hr);
+        if (FAILED(hr)) return 6;
+        for (UINT y = 0; y < PH; ++y) memset((BYTE *)m.pData + (size_t)y * m.RowPitch, 126, PW);
+        for (UINT y = 0; y < PH / 2; ++y)
+            for (UINT x = 0; x < PW; x += 2) {
+                BYTE *uv = (BYTE *)m.pData + (size_t)(PH + y) * m.RowPitch + x;
+                uv[0] = 90; uv[1] = 160;
+            }
+        ID3D11DeviceContext_Unmap(ctx, (ID3D11Resource *)stg, 0);
+
+        D3D11_TEXTURE2D_DESC nd = { PW, PH, 1, 1, DXGI_FORMAT_NV12, { 1, 0 }, D3D11_USAGE_DEFAULT, D3D11_BIND_DECODER, 0, 0 };
+        hr = ID3D11Device_CreateTexture2D(dev, &nd, NULL, &nv);
+        STEP("processor: CreateTexture2D NV12 input", hr);
+        if (FAILED(hr)) return 6;
+        ID3D11DeviceContext_CopyResource(ctx, (ID3D11Resource *)nv, (ID3D11Resource *)stg);
+
+        D3D11_TEXTURE2D_DESC rdsc = { PW, PH, 1, 1, DXGI_FORMAT_B8G8R8A8_UNORM, { 1, 0 }, D3D11_USAGE_DEFAULT, D3D11_BIND_RENDER_TARGET, 0, 0 };
+        hr = ID3D11Device_CreateTexture2D(dev, &rdsc, NULL, &rgb);
+        STEP("processor: CreateTexture2D BGRA output", hr);
+        if (FAILED(hr)) return 6;
+
+        D3D11_VIDEO_PROCESSOR_CONTENT_DESC cd;
+        memset(&cd, 0, sizeof(cd));
+        cd.InputFrameFormat = D3D11_VIDEO_FRAME_FORMAT_PROGRESSIVE;
+        cd.InputFrameRate.Numerator = 30; cd.InputFrameRate.Denominator = 1;
+        cd.InputWidth = PW; cd.InputHeight = PH;
+        cd.OutputFrameRate = cd.InputFrameRate;
+        cd.OutputWidth = PW; cd.OutputHeight = PH;
+        cd.Usage = D3D11_VIDEO_USAGE_PLAYBACK_NORMAL;
+        ID3D11VideoProcessorEnumerator *pe = NULL; ID3D11VideoProcessor *vp = NULL;
+        hr = ID3D11VideoDevice_CreateVideoProcessorEnumerator(vd, &cd, &pe);
+        STEP("processor: CreateVideoProcessorEnumerator", hr);
+        if (FAILED(hr)) return 6;
+        UINT f1 = 0, f2 = 0;
+        ID3D11VideoProcessorEnumerator_CheckVideoProcessorFormat(pe, DXGI_FORMAT_NV12, &f1);
+        ID3D11VideoProcessorEnumerator_CheckVideoProcessorFormat(pe, DXGI_FORMAT_B8G8R8A8_UNORM, &f2);
+        printf("processor formats: NV12 flags %u, BGRA flags %u\n", f1, f2);
+        hr = ID3D11VideoDevice_CreateVideoProcessor(vd, pe, 0, &vp);
+        STEP("processor: CreateVideoProcessor", hr);
+        if (FAILED(hr)) return 6;
+        D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC ivd; memset(&ivd, 0, sizeof(ivd));
+        ivd.ViewDimension = D3D11_VPIV_DIMENSION_TEXTURE2D;
+        ID3D11VideoProcessorInputView *iv = NULL; ID3D11VideoProcessorOutputView *ovw = NULL;
+        hr = ID3D11VideoDevice_CreateVideoProcessorInputView(vd, (ID3D11Resource *)nv, pe, &ivd, &iv);
+        STEP("processor: CreateVideoProcessorInputView", hr);
+        if (FAILED(hr)) return 6;
+        D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC ovd; memset(&ovd, 0, sizeof(ovd));
+        ovd.ViewDimension = D3D11_VPOV_DIMENSION_TEXTURE2D;
+        hr = ID3D11VideoDevice_CreateVideoProcessorOutputView(vd, (ID3D11Resource *)rgb, pe, &ovd, &ovw);
+        STEP("processor: CreateVideoProcessorOutputView", hr);
+        if (FAILED(hr)) return 6;
+        D3D11_VIDEO_PROCESSOR_STREAM st; memset(&st, 0, sizeof(st));
+        st.Enable = TRUE; st.pInputSurface = iv;
+        hr = ID3D11VideoContext_VideoProcessorBlt(vc, vp, ovw, 0, 1, &st);
+        STEP("processor: VideoProcessorBlt", hr);
+
+        D3D11_TEXTURE2D_DESC rsd = { PW, PH, 1, 1, DXGI_FORMAT_B8G8R8A8_UNORM, { 1, 0 }, D3D11_USAGE_STAGING, 0, D3D11_CPU_ACCESS_READ, 0 };
+        hr = ID3D11Device_CreateTexture2D(dev, &rsd, NULL, &rd);
+        STEP("processor: readback texture", hr);
+        ID3D11DeviceContext_CopyResource(ctx, (ID3D11Resource *)rd, (ID3D11Resource *)rgb);
+        hr = ID3D11DeviceContext_Map(ctx, (ID3D11Resource *)rd, 0, D3D11_MAP_READ, 0, &m);
+        STEP("processor: Map readback", hr);
+        if (SUCCEEDED(hr)) {
+            const BYTE *px = (const BYTE *)m.pData + (size_t)360 * m.RowPitch + 640 * 4;
+            const BYTE *c0 = (const BYTE *)m.pData;
+            printf("pixel (640,360): B %u G %u R %u A %u; expected about B 48 G 119 R 185 (BT.709)\n", px[0], px[1], px[2], px[3]);
+            printf("pixel (0,0): B %u G %u R %u\n", c0[0], c0[1], c0[2]);
+            ID3D11DeviceContext_Unmap(ctx, (ID3D11Resource *)rd, 0);
+            int dr = (int)px[2] - 185, dg = (int)px[1] - 119, db = (int)px[0] - 48;
+            puts((dr > -6 && dr < 6 && dg > -6 && dg < 6 && db > -6 && db < 6) ? "processor: colour OK" : "processor: colour WRONG");
+        }
+    }
     puts("done");
     return 0;
 }
