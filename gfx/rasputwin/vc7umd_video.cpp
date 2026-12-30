@@ -36,12 +36,10 @@ static void Log(const char *fmt, ...)
 {
     char text[200];
     va_list ap; va_start(ap, fmt);
-    _vsnprintf(text, sizeof(text) - 1, fmt, ap);
+    _vsnprintf_s(text, sizeof(text), _TRUNCATE, fmt, ap);
     va_end(ap);
-    text[sizeof(text) - 1] = 0;
     char line[240];
-    _snprintf(line, sizeof(line) - 1, "pi5video: %s\n", text);
-    line[sizeof(line) - 1] = 0;
+    _snprintf_s(line, sizeof(line), _TRUNCATE, "pi5video: %s\n", text);
     OutputDebugStringA(line);
 }
 
