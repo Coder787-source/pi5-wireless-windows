@@ -53,8 +53,8 @@ static Bo bos[MAX_BOS];
 static Slab *command_slab;
 static CRITICAL_SECTION lock;
 static char error_text[200];
+static unsigned last_opcode, submits;
 static uint32_t hub_ident[4], core_ident[3];
-static unsigned submits;
 static int last_status;
 static int opened;
 
@@ -66,6 +66,14 @@ static void fail(const char *what, NTSTATUS status)
 {
     last_status = (int)status;
     snprintf(error_text, sizeof(error_text), "%s failed, NTSTATUS 0x%08lx", what, (unsigned long)status);
+    /* Applications without a console (Dolphin, PPSSPP) never show stderr, so keep a record of failures. */
+    FILE *lf = fopen("C:\\Pi5\\vulkan\\errors.log", "a");
+    if (lf) {
+        SYSTEMTIME t; GetLocalTime(&t);
+        fprintf(lf, "%02u:%02u:%02u pid %lu %s (NTSTATUS 0x%08lx) last opcode %u, job #%u\n", t.wHour, t.wMinute, t.wSecond,
+                GetCurrentProcessId(), what, (unsigned long)status, last_opcode, submits);
+        fclose(lf);
+    }
 }
 
 static int wait_fence(D3DKMT_HANDLE sync, UINT64 value)
@@ -419,7 +427,7 @@ static int run_packet(VC7_CMD_PACKET *pkt, const char *what)
     memcpy(command_slab->user, &hdr, sizeof(hdr));
     memcpy(command_slab->user + sizeof(hdr), pkt, sizeof(*pkt));
     __asm__ volatile("dsb sy" ::: "memory");
-    ++submits;
+    ++submits; last_opcode = pkt->Opcode;
     if (enabled("PI5_MESA_TRACE")) {
         if (pkt->Opcode == Vc7CmdClSubmit)
             fprintf(stderr, "pi5: %s #%u bcl %llx-%llx rcl %llx-%llx qma %llx/%u qts %x/%u\n", what, submits,
