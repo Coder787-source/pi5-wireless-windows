@@ -19,21 +19,15 @@ jobs:
             curl -sfL -o $id.nupkg $base/$v/microsoft.windows.$id.$v.nupkg
             unzip -q $id.nupkg 'c/Include/*' -d $id
           done
-      - name: Print the decoder structures
+      - name: Print the sub-object ids
         run: |
           H=$(ls wdk.arm64/c/Include/10.0.*/um/d3d10umddi.h)
-          show() { echo "=== $1"; awk -v pat="$1" '$0 ~ pat {p=1} p {print} p && /^}[^;]*;/ {exit}' $H; }
-          for s in 'typedef struct D3D11_1DDI_VIDEODEVICEFUNCS' 'typedef struct D3D11_1DDIARG_CREATEVIDEODECODER' \
-                   'typedef struct D3D11_1DDI_VIDEO_DECODER_DESC' 'typedef struct D3D11_1DDI_VIDEO_DECODER_CONFIG' \
-                   'typedef struct D3D11_1DDI_VIDEO_DECODER_BUFFER_DESC' 'typedef struct D3D11_1DDIARG_GETVIDEODECODERBUFFERINFO' \
-                   'typedef struct D3D11_1DDIARG_VIDEODECODERBEGINFRAME' 'typedef struct D3D11_1DDIARG_VIDEODECODEREXTENSION' \
-                   'typedef struct D3D11_1DDIARG_CREATEVIDEODECODEROUTPUTVIEW' 'typedef struct D3D11_1DDIARG_VIDEODECODEROUTPUTVIEW' \
-                   'typedef struct D3D11_1DDIARG_CHECKVIDEODECODERFORMAT' 'typedef struct D3D11_1DDIARG_GETVIDEODECODERCONFIG' \
-                   'typedef struct D3D11_1DDI_VIDEO_DECODER_BUFFER_INFO' 'typedef struct D3D11_1DDI_VIDEO_INPUT' \
-                   'typedef struct D3D11_1DDI_VIDEO_OUTPUT' 'typedef struct D3D10DDIARG_CREATEDEVICE'; do show "$s"; done
-          echo "=== function pointer typedefs"; grep -n 'PFND3D11_1DDI_\(GETVIDEODECODER\|CHECKVIDEODECODER\|CALCPRIVATEVIDEODECODER\|CREATEVIDEODECODER\|DESTROYVIDEODECODER\|VIDEODECODER\)' -A2 $H | head -120
-          echo "=== retrieve sub object"; grep -n 'RetrieveSubObject\|D3D11_1DDI_HT_\|D3D10DDI_HRT\b' $H | head -20
-          echo "=== pfnRetrieve typedef"; grep -n 'PFND3D10DDI_RETRIEVESUBOBJECT' -B2 -A4 $H | head -30
-          echo "=== video device funcs table"; sed -n '/^typedef struct D3D11_1DDI_VIDEODEVICEFUNCS/,/D3D11_1DDI_VIDEODEVICEFUNCS;/p' $H | head -60
-          echo "=== dxva hevc"; grep -rIl "DXVA_PicParams_HEVC" wdk.arm64/c/Include sdk.cpp/c/Include 2>/dev/null | head
-          for f in $(grep -rIl "DXVA_PicParams_HEVC" wdk.arm64/c/Include sdk.cpp/c/Include 2>/dev/null | head -1); do sed -n '/typedef struct _DXVA_PicParams_HEVC/,/DXVA_PicParams_HEVC/p' $f | head -120; sed -n '/typedef struct _DXVA_Slice_HEVC_Short/,/DXVA_Slice_HEVC_Short/p' $f; sed -n '/typedef struct _DXVA_Qmatrix_HEVC/,/DXVA_Qmatrix_HEVC/p' $f; done
+          grep -n -i 'subdevice\|subobject\|_VIDEO_FUNCTIONS\|D3D11_1DDI_DEVICEFUNCS_\|DDI_HT_' $H | head -60
+          echo ==ENUM; grep -n -B3 -A30 'D3D11DDI_.*SUB' $H | head -90
+          echo ==RETRIEVE; sed -n 7090,7110p $H
+          echo ==CREATEVIDEODECODER; grep -n 'D3D11_1DDIARG_CREATEVIDEODECODER$' -B2 -A12 $H | head -40
+          grep -n 'typedef struct D3D11_1DDIARG_CREATEVIDEODECODER' -A10 $H | head -30
+          echo ==BUFTYPE; grep -n 'D3D11_1DDI_VIDEO_DECODER_BUFFER_TYPE' -B2 -A14 $H | head -40
+          echo ==PRIVATEDATA; grep -n 'typedef struct D3D11_1DDIARG_CREATEVIDEODECODER\b' -A12 $H | head
+          echo ==SDK; grep -n 'DXVA_PicEntry_HEVC' -B1 -A12 sdk.cpp/c/Include/10.0.26100.0/um/dxva.h | head -30
+          grep -n 'DXVA_ModeHEVC_VLD_Main\|DXVA_ModeHEVC_VLD_Main10' sdk.cpp/c/Include/10.0.26100.0/um/*.h | head -5
