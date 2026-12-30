@@ -31,5 +31,6 @@ NTSTATUS DecodeRead(DECODER *decoder, SESSION *session, ULONG slot, PUCHAR outpu
 NTSTATUS DecodeReadNv12(DECODER *decoder, SESSION *session, const PI5HEVC_NV12_IN *in, PUCHAR output, SIZE_T length);
 VOID DecodeSessionFree(DECODER *decoder, SESSION *session);
 VOID DecodeFree(DECODER *decoder);
+ULONG DecodeReserve(DECODER *decoder, ULONG slots);
 
 #endif

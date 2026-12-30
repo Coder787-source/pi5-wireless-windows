@@ -67,27 +67,143 @@ static VOID DropLines(const VOID *address, SIZE_T size)
     __dsb(_ARM64_BARRIER_SY);
 }
 
-static NTSTATUS Allocate(BUF *buffer, SIZE_T size, MEMORY_CACHING_TYPE cache)
+/*
+ * Large contiguous blocks become hard to find once the machine has been running for a while, and
+ * a 4K picture needs many of them. So a set is taken while memory is still whole (when the driver
+ * starts) and kept: a request is served from a kept block of about the right size, and a block
+ * that is let go is kept again instead of being returned to the system.
+ */
+#define POOL_BLOCKS 64
+typedef struct POOLBLOCK { BUF Buffer; BOOLEAN Used; } POOLBLOCK;
+static POOLBLOCK PoolBlock[POOL_BLOCKS];
+static KSPIN_LOCK PoolLock;
+static volatile BOOLEAN PoolReady;
+
+static BOOLEAN PoolTake(BUF *buffer, SIZE_T size, MEMORY_CACHING_TYPE cache)
+{
+    KIRQL irql;
+    ULONG i, best = POOL_BLOCKS;
+    if (!PoolReady) return FALSE;
+    KeAcquireSpinLock(&PoolLock, &irql);
+    for (i = 0; i < POOL_BLOCKS; ++i) {
+        POOLBLOCK *p = &PoolBlock[i];
+        if (p->Buffer.Va == NULL || p->Used || p->Buffer.Cache != cache) continue;
+        if (p->Buffer.Size < size || p->Buffer.Size > size + size / 8) continue;
+        if (best == POOL_BLOCKS || p->Buffer.Size < PoolBlock[best].Buffer.Size) best = i;
+    }
+    if (best != POOL_BLOCKS) {
+        PoolBlock[best].Used = TRUE;
+        *buffer = PoolBlock[best].Buffer;
+    }
+    KeReleaseSpinLock(&PoolLock, irql);
+    return best != POOL_BLOCKS;
+}
+
+static BOOLEAN PoolGive(BUF *buffer)
+{
+    KIRQL irql;
+    ULONG i;
+    BOOLEAN found = FALSE;
+    if (!PoolReady) return FALSE;
+    KeAcquireSpinLock(&PoolLock, &irql);
+    for (i = 0; i < POOL_BLOCKS && !found; ++i) {
+        if (PoolBlock[i].Buffer.Va == buffer->Va && PoolBlock[i].Used) {
+            PoolBlock[i].Used = FALSE;
+            found = TRUE;
+        }
+    }
+    KeReleaseSpinLock(&PoolLock, irql);
+    return found;
+}
+
+static NTSTATUS AllocateRaw(BUF *buffer, SIZE_T size, MEMORY_CACHING_TYPE cache)
 {
     PHYSICAL_ADDRESS low, high, boundary;
     low.QuadPart = 0;
     high.QuadPart = 0xFFFFFFFFFLL; /* 36 bits */
     boundary.QuadPart = 0;
-    size = ROUND_TO_PAGES(size);
     buffer->Va = MmAllocateContiguousMemorySpecifyCache(size, low, high, boundary, cache);
     if (buffer->Va == NULL) return STATUS_INSUFFICIENT_RESOURCES;
-    RtlZeroMemory(buffer->Va, size);
-    if (cache == MmCached) DropLines(buffer->Va, size);
     buffer->Cache = cache;
     buffer->Pa = (ULONG64)MmGetPhysicalAddress(buffer->Va).QuadPart;
     buffer->Size = size;
     return STATUS_SUCCESS;
 }
 
+static NTSTATUS Allocate(BUF *buffer, SIZE_T size, MEMORY_CACHING_TYPE cache)
+{
+    size = ROUND_TO_PAGES(size);
+    if (!PoolTake(buffer, size, cache)) {
+        NTSTATUS status = AllocateRaw(buffer, size, cache);
+        if (!NT_SUCCESS(status)) return status;
+    }
+    RtlZeroMemory(buffer->Va, buffer->Size);
+    if (cache == MmCached) DropLines(buffer->Va, buffer->Size);
+    return STATUS_SUCCESS;
+}
+
 static VOID Release(BUF *buffer)
 {
-    if (buffer->Va != NULL) MmFreeContiguousMemorySpecifyCache(buffer->Va, buffer->Size, buffer->Cache);
+    if (buffer->Va != NULL && !PoolGive(buffer))
+        MmFreeContiguousMemorySpecifyCache(buffer->Va, buffer->Size, buffer->Cache);
     RtlZeroMemory(buffer, sizeof(*buffer));
+}
+
+static VOID PoolAdd(SIZE_T size, MEMORY_CACHING_TYPE cache, BOOLEAN *failed)
+{
+    BUF block = { 0 };
+    KIRQL irql;
+    ULONG i;
+    if (*failed) return;
+    size = ROUND_TO_PAGES(size);
+    if (!NT_SUCCESS(AllocateRaw(&block, size, cache))) { *failed = TRUE; return; }
+    RtlZeroMemory(block.Va, block.Size);
+    if (cache == MmCached) DropLines(block.Va, block.Size);
+    KeAcquireSpinLock(&PoolLock, &irql);
+    for (i = 0; i < POOL_BLOCKS; ++i) {
+        if (PoolBlock[i].Buffer.Va == NULL) { PoolBlock[i].Buffer = block; PoolBlock[i].Used = FALSE; break; }
+    }
+    KeReleaseSpinLock(&PoolLock, irql);
+    if (i == POOL_BLOCKS) {
+        MmFreeContiguousMemorySpecifyCache(block.Va, block.Size, block.Cache);
+        *failed = TRUE;
+    }
+}
+
+/* Keeps room for a few 4K pictures. Returns how many whole pictures' worth was kept. */
+ULONG DecodeReserve(DECODER *d, ULONG slots)
+{
+    const SIZE_T row = 4096, height = 2176;
+    ULONG i, kept = 0;
+    BOOLEAN failed = FALSE;
+    if (slots == 0 || PoolReady) return 0;
+    if (slots > PI5HEVC_SLOTS) slots = PI5HEVC_SLOTS;
+    KeInitializeSpinLock(&PoolLock);
+    RtlZeroMemory(PoolBlock, sizeof(PoolBlock));
+    PoolReady = TRUE;
+    /* These two are needed by every session and never given back. */
+    if (d->Command.Va == NULL) (VOID)Allocate(&d->Command, PI5HEVC_MAX_COMMANDS * sizeof(ULONG64), MmWriteCombined);
+    if (d->Bits.Va == NULL) (VOID)Allocate(&d->Bits, BITS_ALLOC, MmWriteCombined);
+    PoolAdd(row * height, MmWriteCombined, &failed);
+    PoolAdd(row * height * 2, MmWriteCombined, &failed);
+    for (i = 0; i < slots && !failed; ++i) {
+        PoolAdd(row * height + row * 64, MmCached, &failed);
+        PoolAdd(row * height / 2 + row * 32, MmCached, &failed);
+        PoolAdd(row * (height >> 4), MmWriteCombined, &failed);
+        if (!failed) ++kept;
+    }
+    return kept;
+}
+
+static VOID PoolFree(VOID)
+{
+    ULONG i;
+    PoolReady = FALSE;
+    for (i = 0; i < POOL_BLOCKS; ++i) {
+        if (PoolBlock[i].Buffer.Va != NULL && !PoolBlock[i].Used)
+            MmFreeContiguousMemorySpecifyCache(PoolBlock[i].Buffer.Va, PoolBlock[i].Buffer.Size, PoolBlock[i].Buffer.Cache);
+        RtlZeroMemory(&PoolBlock[i], sizeof(PoolBlock[i]));
+    }
 }
 
 static VOID SlotsFree(SESSION *session)
@@ -117,6 +233,7 @@ VOID DecodeFree(DECODER *d)
     Release(&d->Bits);
     Release(&d->Pu);
     Release(&d->Coeff);
+    PoolFree();
 }
 
 static NTSTATUS Reserve(BUF *buffer, SIZE_T size)

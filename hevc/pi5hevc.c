@@ -135,6 +135,14 @@ NTSTATUS EvtPrepareHardware(WDFDEVICE device, WDFCMRESLIST raw, WDFCMRESLIST tra
 
     status = WdfDriverOpenParametersRegistryKey(WdfGetDriver(), KEY_READ | KEY_WRITE, WDF_NO_OBJECT_ATTRIBUTES, &key);
     if (!NT_SUCCESS(status)) return status;
+    /* Keep room for 4K pictures while memory is still in large pieces (ReserveSlots, 0: none). */
+    if (decoder->Hevc != NULL) {
+        UNICODE_STRING reserveName;
+        ULONG slots = 10;
+        RtlInitUnicodeString(&reserveName, L"ReserveSlots");
+        (VOID)WdfRegistryQueryULong(key, &reserveName, &slots);
+        Record(key, L"ReservedSlots", DecodeReserve(decoder, slots));
+    }
     /* If an earlier start crashed while touching the hardware, stay away from it. */
     if (NT_SUCCESS(WdfRegistryQueryULong(key, &touchingName, &touching)) && touching != 0) {
         Record(key, L"Step", 0xDEAD);
