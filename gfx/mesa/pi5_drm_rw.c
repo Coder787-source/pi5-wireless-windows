@@ -467,6 +467,19 @@ static int run_packet(VC7_CMD_PACKET *pkt, const char *what)
     }
     if (st < 0) {
         fail(what, st);
+        if (pkt->Opcode == Vc7CmdClSubmit) {
+            FILE *lf = fopen("C:\\Pi5\\vulkan\\errors.log", "a");
+            if (lf) {
+                fprintf(lf, "    cl bcl %llx-%llx rcl %llx-%llx qma %llx/%u qts %llx/%u target %llx/%u aux %llx\n",
+                        (unsigned long long)pkt->u.Cl.BclStartVa, (unsigned long long)pkt->u.Cl.BclEndVa,
+                        (unsigned long long)pkt->u.Cl.RclStartVa, (unsigned long long)pkt->u.Cl.RclEndVa,
+                        (unsigned long long)pkt->u.Cl.QmaVa, pkt->u.Cl.QmsBytes,
+                        (unsigned long long)pkt->u.Cl.QtsVa, pkt->u.Cl.QtsBytes,
+                        (unsigned long long)pkt->u.Cl.TargetGpuVa, pkt->u.Cl.TargetBytes,
+                        (unsigned long long)pkt->u.Cl.AuxTargetGpuVa);
+                fclose(lf);
+            }
+        }
         fprintf(stderr, "pi5: %s: %s\n", what, error_text);
         errno = EIO; return -1;
     }
