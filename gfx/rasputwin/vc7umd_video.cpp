@@ -15,6 +15,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <stdarg.h>
+#if defined(_M_ARM64)
+#include <arm64_neon.h>
+#endif
 
 /* DXVA_ModeHEVC_VLD_Main, DXVA_ModeHEVC_VLD_Main10, DXVA_NoEncrypt */
 static const GUID kHevcMain   = { 0x5b11d51b, 0x2f4c, 0x4452, { 0xbc, 0xc3, 0x09, 0xf2, 0xa1, 0x16, 0x0c, 0xc0 } };
@@ -316,6 +319,7 @@ struct VC7_VID_PROC {
     UINT OutMatrix, OutRange;    /* from the output colour space */
     UINT InMatrix, InRange;      /* from the stream colour space */
     BOOL InSpaceSet;
+    BYTE *Buf; size_t BufSize;   /* converted picture, kept between frames */
 };
 struct VC7_VID_PROC_VIEW { VC7_UMD_RESOURCE *Res; UINT Slice; };
 
@@ -369,7 +373,11 @@ static HRESULT APIENTRY CreateProc(D3D10DDI_HDEVICE, CONST D3D11_1DDIARG_CREATEV
     if (a->hVideoProcessorEnum.pDrvPrivate) p->Enum = *(VC7_VID_ENUM *)a->hVideoProcessorEnum.pDrvPrivate;
     return S_OK;
 }
-static VOID APIENTRY DestroyProc(D3D10DDI_HDEVICE, D3D11_1DDI_HVIDEOPROCESSOR) {}
+static VOID APIENTRY DestroyProc(D3D10DDI_HDEVICE, D3D11_1DDI_HVIDEOPROCESSOR h)
+{
+    VC7_VID_PROC *p = (VC7_VID_PROC *)h.pDrvPrivate;
+    if (p && p->Buf) { free(p->Buf); p->Buf = NULL; p->BufSize = 0; }
+}
 
 static VOID APIENTRY SetOutTarget(D3D10DDI_HDEVICE, D3D11_1DDI_HVIDEOPROCESSOR h, BOOL on, CONST RECT *r)
 {
@@ -439,10 +447,16 @@ static HRESULT APIENTRY ProcessorBlt(D3D10DDI_HDEVICE hDevice, D3D11_1DDI_HVIDEO
     if (fmt != DXGI_FORMAT_B8G8R8A8_UNORM && fmt != DXGI_FORMAT_B8G8R8X8_UNORM && fmt != DXGI_FORMAT_R8G8B8A8_UNORM) return E_NOTIMPL;
     BOOL rgbaOrder = (fmt == DXGI_FORMAT_R8G8B8A8_UNORM);
 
-    BYTE *pix = (BYTE *)malloc((size_t)ow * oh * 4);
+    size_t need = (size_t)ow * oh * 4;
+    if (p->BufSize < need) {
+        free(p->Buf);
+        p->Buf = (BYTE *)malloc(need);
+        p->BufSize = p->Buf ? need : 0;
+    }
+    BYTE *pix = p->Buf;
     if (!pix) return E_OUTOFMEMORY;
-    memset(pix, 0, (size_t)ow * oh * 4);
-    for (size_t i = 3; i < (size_t)ow * oh * 4; i += 4) pix[i] = 255;
+    BOOL drew = FALSE;
+    int *colMap = NULL;
 
     for (UINT s = 0; s < streamCount; ++s) {
         CONST D3D11_1DDI_VIDEO_PROCESSOR_STREAM *st = &streams[s];
@@ -485,13 +499,69 @@ static HRESULT APIENTRY ProcessorBlt(D3D10DDI_HDEVICE hDevice, D3D11_1DDI_HVIDEO
         int rr = rgbaOrder ? 0 : 2, bb = rgbaOrder ? 2 : 0;
         UINT pitch = src->RowPitch;
 
+        /* Black around the picture when it does not cover the whole target. */
+        if (!drew && (dr.left > 0 || dr.top > 0 || dr.right < (LONG)ow || dr.bottom < (LONG)oh)) {
+            UINT32 *f = (UINT32 *)pix;
+            for (size_t i = 0; i < (size_t)ow * oh; ++i) f[i] = 0xFF000000u;
+        }
+        drew = TRUE;
+
+        BOOL unscaled = (!ten && cw == dw && ch == dh && (sr.left & 1) == 0);
+        if (!unscaled) {
+            int *grown = (int *)realloc(colMap, (size_t)dw * sizeof(int));
+            if (!grown) { UnlockRes(dev, src, took); free(colMap); return E_OUTOFMEMORY; }
+            colMap = grown;
+            for (int x = 0; x < dw; ++x) colMap[x] = sr.left + (int)(((INT64)x * cw) / dw);
+        }
         for (int y = 0; y < dh; ++y) {
             int sy = sr.top + (int)(((INT64)y * ch) / dh);
             BYTE *line = pix + ((size_t)(dr.top + y) * ow + dr.left) * 4;
             const BYTE *yrow = Y + (size_t)sy * pitch;
             const BYTE *uvrow = UV + (size_t)(sy >> 1) * pitch;
-            for (int x = 0; x < dw; ++x) {
-                int sx = sr.left + (int)(((INT64)x * cw) / dw);
+            int x = 0;
+#if defined(_M_ARM64)
+            if (unscaled) {
+                const int32x4_t kRound = vdupq_n_s32(32768);
+                const int32x4_t kCrR = vdupq_n_s32(cr_r), kCgU = vdupq_n_s32(cg_u), kCgV = vdupq_n_s32(cg_v), kCbB = vdupq_n_s32(cb_b);
+                const int32x4_t kYScale = vdupq_n_s32(yscale), kChroma = vdupq_n_s32(9326);
+                const uint8x8_t k128 = vdup_n_u8(128), kYOff = vdup_n_u8((uint8_t)yoff);
+                const BYTE *yp = yrow + sr.left, *uvp = uvrow + sr.left;
+                for (; x + 8 <= dw; x += 8, yp += 8, uvp += 8) {
+                    uint8x8_t y8 = vld1_u8(yp);
+                    uint8x8_t uv = vld1_u8(uvp);                    /* u0 v0 u1 v1 u2 v2 u3 v3 */
+                    uint8x8x2_t d = vuzp_u8(uv, uv);                /* u0..u3 u0..u3 / v0..v3 v0..v3 */
+                    uint8x8_t u8 = vzip_u8(d.val[0], d.val[0]).val[0]; /* each chroma sample twice */
+                    uint8x8_t v8 = vzip_u8(d.val[1], d.val[1]).val[0];
+                    int16x8_t y16 = vreinterpretq_s16_u16(vsubl_u8(y8, kYOff));
+                    int16x8_t u16 = vreinterpretq_s16_u16(vsubl_u8(u8, k128));
+                    int16x8_t v16 = vreinterpretq_s16_u16(vsubl_u8(v8, k128));
+                    uint16x4_t rh[2], gh[2], bh[2];
+                    for (int h = 0; h < 2; ++h) {
+                        int32x4_t yy = h ? vmovl_s16(vget_high_s16(y16)) : vmovl_s16(vget_low_s16(y16));
+                        int32x4_t uu = h ? vmovl_s16(vget_high_s16(u16)) : vmovl_s16(vget_low_s16(u16));
+                        int32x4_t vv = h ? vmovl_s16(vget_high_s16(v16)) : vmovl_s16(vget_low_s16(v16));
+                        if (!full) {
+                            uu = vshrq_n_s32(vmulq_s32(uu, kChroma), 13);
+                            vv = vshrq_n_s32(vmulq_s32(vv, kChroma), 13);
+                        }
+                        int32x4_t c = vaddq_s32(vmulq_s32(yy, kYScale), kRound);
+                        rh[h] = vqshrun_n_s32(vaddq_s32(c, vmulq_s32(vv, kCrR)), 16);
+                        gh[h] = vqshrun_n_s32(vsubq_s32(vsubq_s32(c, vmulq_s32(uu, kCgU)), vmulq_s32(vv, kCgV)), 16);
+                        bh[h] = vqshrun_n_s32(vaddq_s32(c, vmulq_s32(uu, kCbB)), 16);
+                    }
+                    uint8x8x4_t o;
+                    uint8x8_t r8 = vqmovn_u16(vcombine_u16(rh[0], rh[1]));
+                    uint8x8_t b8 = vqmovn_u16(vcombine_u16(bh[0], bh[1]));
+                    o.val[0] = rgbaOrder ? r8 : b8;
+                    o.val[1] = vqmovn_u16(vcombine_u16(gh[0], gh[1]));
+                    o.val[2] = rgbaOrder ? b8 : r8;
+                    o.val[3] = vdup_n_u8(255);
+                    vst4_u8(line + (size_t)x * 4, o);
+                }
+            }
+#endif
+            for (; x < dw; ++x) {
+                int sx = unscaled ? sr.left + x : colMap[x];
                 int yy, u, v;
                 if (ten) {
                     yy = ((const UINT16 *)yrow)[sx] >> 8;
@@ -505,14 +575,19 @@ static HRESULT APIENTRY ProcessorBlt(D3D10DDI_HDEVICE hDevice, D3D11_1DDI_HVIDEO
                 line[x * 4 + rr] = (BYTE)Clamp8((c + cr_r * v + 32768) >> 16);
                 line[x * 4 + 1]  = (BYTE)Clamp8((c - cg_u * u - cg_v * v + 32768) >> 16);
                 line[x * 4 + bb] = (BYTE)Clamp8((c + cb_b * u + 32768) >> 16);
+                line[x * 4 + 3]  = 255;
             }
         }
         UnlockRes(dev, src, took);
     }
 
+    free(colMap);
+    if (!drew) {
+        UINT32 *f = (UINT32 *)pix;
+        for (size_t i = 0; i < (size_t)ow * oh; ++i) f[i] = 0xFF000000u;
+    }
     D3D10DDI_HRESOURCE hr; hr.pDrvPrivate = out;
     Vc7ResourceUpdateSubresourceUP11_1(hDevice, hr, ov->Slice * ((out->MipLevels > 0u) ? out->MipLevels : 1u), NULL, pix, ow * 4, 0, 0);
-    free(pix);
     return S_OK;
 }
 
