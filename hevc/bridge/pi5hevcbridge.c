@@ -2,6 +2,7 @@
 // Lets the graphics driver's video decode calls reach the HEVC decoder driver. The graphics driver
 // cannot open devices itself, so it loads this and hands over each picture's DXVA buffers.
 #include <windows.h>
+#include <stdio.h>
 #include <winioctl.h>
 #include <stdlib.h>
 #include <string.h>
@@ -78,6 +79,24 @@ __declspec(dllexport) void WINAPI Pi5HevcReset(void *handle)
 
 /* Decodes one picture into the app's surface: luma rows, then chroma rows, pitch bytes apart,
  * the chroma starting at row surface_height. Returns 0 on success. */
+extern void (*dxvadec_trace)(const char *text);
+
+static void Note(const char *text)
+{
+    char path[MAX_PATH], line[256];
+    DWORD written, length;
+    HANDLE file;
+    SYSTEMTIME t;
+    if (!GetEnvironmentVariableA("ProgramData", path, MAX_PATH - 24)) return;
+    lstrcatA(path, "\\pi5hevc-bridge.log");
+    file = CreateFileA(path, FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (file == INVALID_HANDLE_VALUE) return;
+    GetLocalTime(&t);
+    length = (DWORD)snprintf(line, sizeof(line), "%02u:%02u:%02u.%03u %s\r\n", t.wHour, t.wMinute, t.wSecond, t.wMilliseconds, text);
+    WriteFile(file, line, length, &written, NULL);
+    CloseHandle(file);
+}
+
 __declspec(dllexport) int WINAPI Pi5HevcFrame(void *handle, const void *picture, const void *qmatrix,
                                               const void *slices, unsigned int slice_bytes,
                                               const void *bitstream, unsigned int bitstream_bytes,
@@ -92,6 +111,13 @@ __declspec(dllexport) int WINAPI Pi5HevcFrame(void *handle, const void *picture,
     int result;
 
     if (!b || !pic || !surface) return -1;
+    if (GetEnvironmentVariableA("PI5HEVC_TRACE", NULL, 0)) {
+        char text[200];
+        dxvadec_trace = Note;
+        snprintf(text, sizeof(text), "Pi5HevcFrame: pic %ux%u slices %u bytes, bitstream %u, surface %p pitch %u height %u",
+                  (unsigned)pic->PicWidthInMinCbsY, (unsigned)pic->PicHeightInMinCbsY, slice_bytes, bitstream_bytes, surface, pitch, surface_height);
+        Note(text);
+    }
     /* Largest picture the decoder driver takes. */
     need = (size_t)PI5HEVC_MAX_WIDTH * PI5HEVC_MAX_HEIGHT * 2 * 3 / 2;
     if (!b->picture) {
@@ -101,6 +127,7 @@ __declspec(dllexport) int WINAPI Pi5HevcFrame(void *handle, const void *picture,
     }
     result = dxvadec_frame(b->decoder, pic, (const DXVA_Qmatrix_HEVC *)qmatrix, (const DXVA_Slice_HEVC_Short *)slices,
                            slice_bytes / (unsigned int)sizeof(DXVA_Slice_HEVC_Short), (const unsigned char *)bitstream, bitstream_bytes, b->picture, b->picture_capacity, &w, &h);
+    if (dxvadec_trace) { char text[64]; snprintf(text, sizeof(text), "Pi5HevcFrame: decoded %ux%u result %d", w, h, result); Note(text); }
     if (result) return result;
     bytes_per_row = w * (pic->bit_depth_luma_minus8 ? 2u : 1u);
     if (bytes_per_row > pitch) bytes_per_row = pitch;
@@ -114,5 +141,6 @@ __declspec(dllexport) int WINAPI Pi5HevcFrame(void *handle, const void *picture,
     if (rows > (surface_height + 1) / 2) rows = (surface_height + 1) / 2;
     for (row = 0; row < rows; ++row)
         memcpy(dst + (size_t)row * pitch, src + (size_t)row * w * (pic->bit_depth_luma_minus8 ? 2u : 1u), bytes_per_row);
+    if (dxvadec_trace) Note("Pi5HevcFrame: copied to the surface");
     return 0;
 }

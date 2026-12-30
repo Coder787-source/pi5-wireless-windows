@@ -8,6 +8,8 @@
 #include "dxvadec.h"
 
 #define MAX_SLICES 600
+void (*dxvadec_trace)(const char *text);
+#define TRACE(t) do { if (dxvadec_trace) dxvadec_trace(t); } while (0)
 #define NO_SLOT 0xFFFFFFFFu
 
 struct DXVADEC {
@@ -233,6 +235,7 @@ int dxvadec_frame(DXVADEC *d, const DXVA_PicParams_HEVC *pic, const DXVA_Qmatrix
 
     if (!slice_count || slice_count > MAX_SLICES) return -1;
     parameters_from_dxva(params, pic, qmatrix);
+    TRACE("frame: parameters built");
     sps = &params->sps[0];
     pps = &params->pps[0];
 
@@ -256,6 +259,7 @@ int dxvadec_frame(DXVADEC *d, const DXVA_PicParams_HEVC *pic, const DXVA_Qmatrix
         d->have_format = 1;
         dxvadec_reset(d);
     }
+    TRACE("frame: format ok");
 
     /* The app's reference picture set: positions in RefPicList. */
     memset(&dec, 0, sizeof(dec));
@@ -291,6 +295,7 @@ int dxvadec_frame(DXVADEC *d, const DXVA_PicParams_HEVC *pic, const DXVA_Qmatrix
         if (ref_slot[i] >= PI5HEVC_SLOTS) ref_slot[i] = dst;
 
     /* Slice headers. */
+    TRACE("frame: references done");
     params->dxva = 1;
     params->dxva_total_curr = nbefore + nafter + nlonger;
     params->dxva_rps_bits = pic->wNumBitsForShortTermRPSInSlice;
@@ -327,6 +332,7 @@ int dxvadec_frame(DXVADEC *d, const DXVA_PicParams_HEVC *pic, const DXVA_Qmatrix
         }
     }
     params->dxva = 0;
+    TRACE("frame: slices parsed");
 
     /* Reference lists. */
     for (i = 0; i < count; ++i) {
@@ -375,6 +381,7 @@ int dxvadec_frame(DXVADEC *d, const DXVA_PicParams_HEVC *pic, const DXVA_Qmatrix
     }
     frame.pps = &tiled;
     if (cmdgen_frame(d->commands, &frame, &result)) return -1;
+    TRACE("frame: commands built");
 
     command_bytes = (size_t)result.command_count * 8;
     need = sizeof(*in) + command_bytes + bits_size;
@@ -398,7 +405,9 @@ int dxvadec_frame(DXVADEC *d, const DXVA_PicParams_HEVC *pic, const DXVA_Qmatrix
     in->BitstreamBytes = (unsigned int)bits_size;
     memcpy(in + 1, result.commands, command_bytes);
     memcpy(d->job + sizeof(*in) + command_bytes, d->bits, bits_size);
+    TRACE("frame: job ready, calling driver");
     if (d->io.decode(d->context, d->job, need)) return -1;
+    TRACE("frame: driver decode ok");
 
     d->surface_slot[surface] = dst;
 
