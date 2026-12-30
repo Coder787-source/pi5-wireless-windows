@@ -146,6 +146,46 @@ extern "C" BOOL Vc7VideoCopyPlanar(VC7_UMD_DEVICE *dev, VC7_UMD_RESOURCE *dst, U
     return TRUE;
 }
 
+/* A rectangle of one picture, copied plane by plane. Mixed video/ordinary copies are not supported:
+ * they are ignored rather than handed to the blitter, which cannot read these formats. */
+extern "C" BOOL Vc7VideoCopyPlanarRegion(VC7_UMD_DEVICE *dev, VC7_UMD_RESOURCE *dst, UINT dstSub, UINT dx, UINT dy,
+                                         VC7_UMD_RESOURCE *src, UINT srcSub, CONST D3D10_DDI_BOX *box)
+{
+    BOOL planarDst = Vc7UmdIsPlanarVideoFormat(dst->DxgiFormat), planarSrc = Vc7UmdIsPlanarVideoFormat(src->DxgiFormat);
+    if (!planarDst && !planarSrc) return FALSE;
+    if (!planarDst || !planarSrc || dst->DxgiFormat != src->DxgiFormat) return TRUE;
+    UINT bps = (src->DxgiFormat == DXGI_FORMAT_P010) ? 2u : 1u;
+    UINT l = box ? box->left : 0u, t = box ? box->top : 0u;
+    UINT r = box ? box->right : src->Width, b = box ? box->bottom : src->Height;
+    if (r > src->Width) r = src->Width;
+    if (b > src->Height) b = src->Height;
+    l &= ~1u; t &= ~1u; dx &= ~1u; dy &= ~1u;
+    if (r <= l || b <= t || dx >= dst->Width || dy >= dst->Height) return TRUE;
+    UINT w = r - l, h = b - t;
+    if (dx + w > dst->Width) w = (dst->Width - dx) & ~1u;
+    if (dy + h > dst->Height) h = (dst->Height - dy) & ~1u;
+    if (w == 0u || h == 0u) return TRUE;
+    UINT sp = src->RowPitch, dp = dst->RowPitch;
+    UINT64 srcLayer = ((UINT64)sp * (src->Height + (src->Height + 1) / 2) + 63u) & ~63ull;
+    UINT64 dstLayer = ((UINT64)dp * (dst->Height + (dst->Height + 1) / 2) + 63u) & ~63ull;
+    if ((UINT64)(srcSub + 1) * srcLayer > src->SizeBytes || (UINT64)(dstSub + 1) * dstLayer > dst->SizeBytes) return TRUE;
+    BOOL tookSrc, tookDst;
+    BYTE *from = LockRes(dev, src, &tookSrc);
+    BYTE *to = LockRes(dev, dst, &tookDst);
+    if (from && to) {
+        const BYTE *sY = from + srcLayer * srcSub, *sUV = sY + (size_t)sp * src->Height;
+        BYTE *dY = to + dstLayer * dstSub, *dUV = dY + (size_t)dp * dst->Height;
+        size_t bytes = (size_t)w * bps;
+        for (UINT y = 0; y < h; ++y)
+            memcpy(dY + (size_t)(dy + y) * dp + (size_t)dx * bps, sY + (size_t)(t + y) * sp + (size_t)l * bps, bytes);
+        for (UINT y = 0; y < h / 2; ++y)
+            memcpy(dUV + (size_t)(dy / 2 + y) * dp + (size_t)dx * bps, sUV + (size_t)(t / 2 + y) * sp + (size_t)l * bps, bytes);
+    }
+    UnlockRes(dev, dst, tookDst);
+    UnlockRes(dev, src, tookSrc);
+    return TRUE;
+}
+
 /* ---- profiles and capabilities ---- */
 
 static VOID APIENTRY GetProfileCount(D3D10DDI_HDEVICE, UINT *pCount) { *pCount = (Vc7VideoEnabled() && BridgeAvailable()) ? 2 : 0; }
