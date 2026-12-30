@@ -6,6 +6,7 @@
 #include <windows.h>
 #include <d3d11.h>
 #include <stdio.h>
+#include <stdlib.h>
 
 static const GUID MAIN   = { 0x5b11d51b, 0x2f4c, 0x4452, { 0xbc, 0xc3, 0x09, 0xf2, 0xa1, 0x16, 0x0c, 0xc0 } };
 static const GUID MAIN10 = { 0x107af0e0, 0xef1a, 0x4d19, { 0xab, 0xa8, 0x67, 0xa1, 0x63, 0x07, 0x3d, 0x13 } };
@@ -94,7 +95,7 @@ int main(int argc, char **argv)
 
     /* ---- video processor: a known NV12 picture to RGB ---- */
     {
-        const UINT PW = 1280, PH = 720;
+        const UINT PW = argc > 2 ? (UINT)atoi(argv[1]) : 1280, PH = argc > 2 ? (UINT)atoi(argv[2]) : 720;
         D3D11_TEXTURE2D_DESC sd = { PW, PH, 1, 1, DXGI_FORMAT_NV12, { 1, 0 }, D3D11_USAGE_STAGING, 0, D3D11_CPU_ACCESS_WRITE | D3D11_CPU_ACCESS_READ, 0 };
         ID3D11Texture2D *stg = NULL, *nv = NULL, *rgb = NULL, *rd = NULL;
         hr = ID3D11Device_CreateTexture2D(dev, &sd, NULL, &stg);
@@ -162,7 +163,17 @@ int main(int argc, char **argv)
         }
         D3D11_VIDEO_PROCESSOR_STREAM st; memset(&st, 0, sizeof(st));
         st.Enable = TRUE; st.pInputSurface = iv;
-        hr = ID3D11VideoContext_VideoProcessorBlt(vc, vp, ovw, 0, 1, &st);
+        {
+            LARGE_INTEGER f, a, b;
+            int k;
+            QueryPerformanceFrequency(&f);
+            for (k = 0; k < 4; ++k) {
+                QueryPerformanceCounter(&a);
+                hr = ID3D11VideoContext_VideoProcessorBlt(vc, vp, ovw, 0, 1, &st);
+                QueryPerformanceCounter(&b);
+                printf("processor: Blt %ux%u took %.1f ms (hr 0x%08lx)\n", PW, PH, (double)(b.QuadPart - a.QuadPart) * 1000.0 / (double)f.QuadPart, (unsigned long)hr);
+            }
+        }
         STEP("processor: VideoProcessorBlt", hr);
 
         D3D11_TEXTURE2D_DESC rsd = { PW, PH, 1, 1, DXGI_FORMAT_B8G8R8A8_UNORM, { 1, 0 }, D3D11_USAGE_STAGING, 0, D3D11_CPU_ACCESS_READ, 0 };
@@ -172,7 +183,7 @@ int main(int argc, char **argv)
         hr = ID3D11DeviceContext_Map(ctx, (ID3D11Resource *)rd, 0, D3D11_MAP_READ, 0, &m);
         STEP("processor: Map readback", hr);
         if (SUCCEEDED(hr)) {
-            const BYTE *px = (const BYTE *)m.pData + (size_t)360 * m.RowPitch + 640 * 4;
+            const BYTE *px = (const BYTE *)m.pData + (size_t)(PH / 2) * m.RowPitch + (PW / 2) * 4;
             const BYTE *c0 = (const BYTE *)m.pData;
             printf("pixel (640,360): B %u G %u R %u A %u; expected about B 48 G 119 R 185 (BT.709)\n", px[0], px[1], px[2], px[3]);
             printf("pixel (0,0): B %u G %u R %u\n", c0[0], c0[1], c0[2]);
