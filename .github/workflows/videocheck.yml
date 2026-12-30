@@ -1,0 +1,21 @@
+# Builds the Direct3D 11 video decode check (hevc/dxva/test/videocheck.c) for the Pi.
+name: Build video decode check
+on:
+  push:
+    paths: ['hevc/dxva/test/**', '.github/workflows/videocheck.yml']
+  workflow_dispatch:
+jobs:
+  build:
+    runs-on: windows-11-arm
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build
+        shell: cmd
+        run: |
+          for /f "usebackq delims=" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -property installationPath`) do set VS=%%i
+          call "%VS%\VC\Auxiliary\Build\vcvarsarm64.bat"
+          cl /nologo /O2 /Fe:videocheck.exe hevc\dxva\test\videocheck.c d3d11.lib dxgi.lib ole32.lib dxguid.lib
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pi5-videocheck
+          path: videocheck.exe
