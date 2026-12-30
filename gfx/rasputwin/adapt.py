@@ -59,7 +59,7 @@ for name in ("pi5_gpu.c", "pi5vc7gpu.h"):
     shutil.copy(here / name, root / "drivers/vc7km" / name)
 
 edit("drivers/vc7km/vc7km.inf",
-     ("DriverVer   = 12/28/2026,0.3.8.5", "DriverVer   = 12/28/2026,0.3.8.6"),
+     ("DriverVer   = 12/28/2026,0.3.8.5", "DriverVer   = 12/29/2026,0.3.8.7"),
      ("%Vc7Km.DeviceDesc% = Vc7Km_Install, ACPI\\VEN_BRCM&DEV_2720\n", ""),
      ("Vc7Km_Install, ACPI\\BRCM2720", "Vc7Km_Install, ACPI\\RPI1001"),
      ("%ManufacturerName% = Standard,NTARM64.10.0...16299", "%ManufacturerName% = Standard,NTARM64.10.0...25319"),
